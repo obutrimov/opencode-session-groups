@@ -5,6 +5,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 ## Features
 
 - Groups sessions by server, or by project via the header menu.
+- Renders unread sessions at the top under **Sessions**, ungrouped like an inbox.
 - Sorts sessions by latest activity first, or oldest first via the header menu.
 - Expands and collapses groups; collapsed state is remembered separately for server and project groupings.
 - Shows six sessions per expanded group with a **Show more** row that reveals the next six.
@@ -13,6 +14,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Highlights the active session and opens/focuses sessions on their own server.
 - Labels every row with its server and shows a count on each group.
 - Hides subagent sessions and the built-in sidebar session list while the grouped view is active.
+- Unread state follows each server's idle/viewed timestamps and refreshes on session events. Manual unread marks are desktop-local and not exposed to plugins.
 
 ## Installation
 

@@ -176,6 +176,13 @@ function loadPlugin(config = {}) {
             if (config.requestAsync) {
                 return Promise.resolve(config.requestAsync(method, path, body, options));
             }
+            if (path.startsWith("/api/session")) {
+                const list =
+                    typeof config.unreadSessions === "function"
+                        ? config.unreadSessions(options.server)
+                        : (config.unreadSessions && config.unreadSessions[options.server]) || [];
+                return Promise.resolve({ ok: true, status: 200, json: { data: list } });
+            }
             if (path === "/api/vcs") {
                 return Promise.resolve({
                     ok: true,
@@ -478,6 +485,9 @@ test("loads branches with retries, handles detached and non-git repos, and follo
     const calls = {};
     const requestAsync = (method, requestPath, body, options) => {
         assert.equal(method, "GET");
+        if (requestPath.startsWith("/api/session")) {
+            return { ok: true, status: 200, json: { data: [] } };
+        }
         assert.equal(requestPath, "/api/vcs");
         const key = `${options.server}:${options.directory}`;
         calls[key] = (calls[key] || 0) + 1;
@@ -615,6 +625,81 @@ test("shows six sessions per group and reveals more in pages", async () => {
     assert.ok(!rowLabels(tree).some((label) => label.startsWith("Show more")));
     assert.equal(rowLabels(tree).filter((label) => label.startsWith("Studio ")).length, 7);
     assert.equal(env.storeValue.visibleServers.studio, 12);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("renders unread sessions ungrouped under Sessions and refreshes on events", async () => {
+    const api = {
+        cloud: [
+            { id: "cloud-unread", time: { idle: 500, viewed: 100 } },
+            { id: "cloud-read", time: { idle: 200, viewed: 300 } },
+        ],
+        studio: [
+            { id: "studio-unread", time: { idle: 400 } },
+            { id: "studio-read", time: { idle: 300, viewed: 300 } },
+            { id: "studio-routed", time: { idle: 350, viewed: 100 } },
+        ],
+    };
+    const sessions = [
+        makeSession({ id: "cloud-unread", serverId: "cloud", directory: "/repo/cloud", title: "Cloud inbox", updated: 500 }),
+        makeSession({ id: "cloud-read", serverId: "cloud", directory: "/repo/cloud", title: "Cloud grouped", updated: 200 }),
+        makeSession({ id: "studio-unread", serverId: "studio", directory: "/repo/studio", title: "Studio inbox", updated: 400 }),
+        makeSession({ id: "studio-read", serverId: "studio", directory: "/repo/studio", title: "Studio grouped", updated: 300 }),
+        makeSession({ id: "studio-routed", serverId: "studio", directory: "/repo/studio", title: "Studio routed", updated: 350 }),
+    ];
+    const env = loadPlugin({
+        sessions,
+        routed: { id: "studio-routed", serverId: "studio" },
+        unreadSessions: (server) => api[server] || [],
+    });
+    await env.renderLayoutProbe();
+    env.renderSidebar();
+    await flush(30);
+    let tree = env.renderSidebar();
+    let labels = rowLabels(tree);
+    assert.deepEqual(labels, [
+        "Cloud inbox — cloud · master — cloud",
+        "Studio inbox — studio · master — studio",
+        "cloud, 1 session",
+        "Cloud grouped — cloud · master — cloud",
+        "studio, 2 sessions",
+        "Studio routed — studio · master — studio",
+        "Studio grouped — studio · master — studio",
+    ]);
+    assert.ok(!labels.some((label) => label.startsWith("cloud, 2 sessions")));
+    assert.ok(!labels.some((label) => label.startsWith("studio, 3 sessions")));
+
+    const sessionEvents = (prefix) => env.events.find((event) => event.prefix === prefix);
+    const viewedEvent = sessionEvents("session.viewed");
+    const idleEvent = sessionEvents("session.idle");
+    assert.ok(viewedEvent);
+    assert.ok(idleEvent);
+    assert.deepEqual(viewedEvent.options, { server: "*" });
+    assert.deepEqual(idleEvent.options, { server: "*" });
+
+    api.studio[0].time.viewed = 400;
+    viewedEvent.callback({ serverId: "studio", data: { sessionID: "studio-unread", idle: 400 } });
+    await flush(30);
+    tree = env.renderSidebar();
+    labels = rowLabels(tree);
+    assert.equal(labels[0], "Cloud inbox — cloud · master — cloud");
+    assert.equal(labels[1], "cloud, 1 session");
+    assert.equal(labels[3], "studio, 3 sessions");
+    assert.ok(labels.includes("Studio inbox — studio · master — studio"));
+    assert.ok(labels.indexOf("Studio inbox — studio · master — studio") > labels.indexOf("studio, 3 sessions"));
+
+    api.cloud[1].time.idle = 600;
+    sessions[1].updated = 600;
+    idleEvent.callback({ serverId: "cloud", data: { sessionID: "cloud-read" } });
+    await flush(30);
+    tree = env.renderSidebar();
+    labels = rowLabels(tree);
+    assert.deepEqual(labels.slice(0, 3), [
+        "Cloud grouped — cloud · master — cloud",
+        "Cloud inbox — cloud · master — cloud",
+        "studio, 3 sessions",
+    ]);
+    assert.ok(!labels.some((label) => label.startsWith("cloud,")));
     assert.deepEqual(env.taskErrors, []);
 });
 

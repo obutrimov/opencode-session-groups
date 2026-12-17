@@ -177,6 +177,100 @@ module.exports = plugin.defineWindow((ctx) => {
         return projectNames[key] || worktreeName(session.directory) || String(id);
     }
 
+    const unreadChanged = ctx.CreateSignal();
+    const unreadByServer = {};
+    const unreadLoaded = {};
+    const unreadLoading = {};
+    const unreadRefresh = {};
+
+    async function fetchUnread(serverKey) {
+        if (unreadLoading[serverKey]) return;
+        unreadLoading[serverKey] = true;
+        try {
+            const found = {};
+            let cursor = "";
+            const seenCursors = {};
+            for (let page = 0; page < 20; page++) {
+                let requestPath = "/api/session?parentID=null&archived=false&limit=200&order=desc";
+                if (cursor !== "") requestPath += `&cursor=${Server.EncodeUri(cursor)}`;
+                const res = await Server.RequestAsync("GET", requestPath, undefined, {
+                    server: serverKey,
+                    timeout: 10,
+                });
+                if (!res || !res.ok) break;
+                const body = res.json || {};
+                const list = Array.isArray(body.data) ? body.data : [];
+                for (let i = 0; i < list.length; i++) {
+                    const session = list[i];
+                    if (!session || !session.id) continue;
+                    const time = session.time || {};
+                    const idle = time.idle;
+                    const viewed = time.viewed;
+                    found[session.id] = typeof idle === "number" && (typeof viewed !== "number" || idle > viewed);
+                }
+                const next = body.cursor && body.cursor.next;
+                if (
+                    typeof next !== "string" ||
+                    next === "" ||
+                    next === cursor ||
+                    seenCursors[next] ||
+                    list.length < 200
+                ) {
+                    break;
+                }
+                seenCursors[next] = true;
+                cursor = next;
+            }
+            unreadByServer[serverKey] = found;
+            unreadLoaded[serverKey] = true;
+        } catch (err) {
+            if (!unreadLoaded[serverKey]) {
+                unreadByServer[serverKey] = unreadByServer[serverKey] || {};
+                unreadLoaded[serverKey] = true;
+            }
+        } finally {
+            unreadLoading[serverKey] = false;
+            unreadChanged.Fire();
+        }
+    }
+
+    function ensureUnread(serverKey) {
+        if (unreadLoaded[serverKey] || unreadLoading[serverKey]) return;
+        task.spawn(() => fetchUnread(serverKey));
+    }
+
+    function refreshUnread(serverKey) {
+        if (unreadRefresh[serverKey] || !unreadLoaded[serverKey]) return;
+        unreadRefresh[serverKey] = true;
+        task.delay(0.25, () => {
+            unreadRefresh[serverKey] = false;
+            task.spawn(() => fetchUnread(serverKey));
+        });
+    }
+
+    function onSessionEvent(type, event) {
+        if (!event || !event.serverId || !event.data) return;
+        const id = event.data.sessionID;
+        const map = unreadByServer[event.serverId];
+        if (map && id) {
+            if (type === "session.viewed") {
+                if (map[id]) {
+                    map[id] = false;
+                    unreadChanged.Fire();
+                }
+            } else if (type === "session.idle") {
+                if (map[id] !== true) {
+                    map[id] = true;
+                    unreadChanged.Fire();
+                }
+            }
+        }
+        refreshUnread(event.serverId);
+    }
+
+    Server.OnEvent("session.idle", { server: "*" }).Connect((event) => onSessionEvent("session.idle", event));
+    Server.OnEvent("session.viewed", { server: "*" }).Connect((event) => onSessionEvent("session.viewed", event));
+
     const optionHeight = Number(ctx.options && ctx.options.listHeight);
     const optionOffset = Number(ctx.options && ctx.options.offset);
     const state = Store.Value("ui", {
@@ -261,14 +355,37 @@ module.exports = plugin.defineWindow((ctx) => {
                 names[server.key] = serverName(server, server.key);
             }
 
+            function sessionEntry(session) {
+                const serverKey = session.serverId || "local";
+                const directory = session.directory || "";
+                const branch = directory ? branchRecord(serverKey, directory).branch : "";
+                return {
+                    kind: "session",
+                    key: `session:${serverKey}:${session.id}`,
+                    session,
+                    serverKey,
+                    serverLabel: names[serverKey] || String(serverKey),
+                    worktree: worktreeName(directory),
+                    branch,
+                };
+            }
+
             const byProject = uiState.groupByProject;
             const groups = {};
             const groupLabels = {};
             const order = [];
+            const unreadSessions = [];
             for (let i = 0; i < sessions.length; i++) {
                 const session = sessions[i];
                 if (!session || !session.id || session.parentId) continue;
                 const serverKey = session.serverId || "local";
+                ensureUnread(serverKey);
+                const routedHere = routed && (routed.serverId || "local") === serverKey && routed.id === session.id;
+                const unreadMap = unreadByServer[serverKey];
+                if (unreadMap && unreadMap[session.id] === true && !routedHere) {
+                    unreadSessions.push(session);
+                    continue;
+                }
                 let key;
                 let label;
                 if (byProject) {
@@ -289,12 +406,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 groups[key].push(session);
             }
 
+            const latestSort = uiState.latestFirst
+                ? (a, b) => lastActivity(b) - lastActivity(a)
+                : (a, b) => lastActivity(a) - lastActivity(b);
+            unreadSessions.sort(latestSort);
             for (let i = 0; i < order.length; i++) {
-                if (uiState.latestFirst) {
-                    groups[order[i]].sort((a, b) => lastActivity(b) - lastActivity(a));
-                } else {
-                    groups[order[i]].sort((a, b) => lastActivity(a) - lastActivity(b));
-                }
+                groups[order[i]].sort(latestSort);
             }
             order.sort((a, b) => {
                 const aName = String(groupLabels[a] || a).toLowerCase();
@@ -305,6 +422,9 @@ module.exports = plugin.defineWindow((ctx) => {
             const collapsedMap = byProject ? uiState.collapsedProjects : uiState.collapsedServers;
             const visibleMap = byProject ? uiState.visibleProjects : uiState.visibleServers;
             const rows = [];
+            for (let i = 0; i < unreadSessions.length; i++) {
+                rows.push(sessionEntry(unreadSessions[i]));
+            }
             for (let i = 0; i < order.length; i++) {
                 const groupKey = order[i];
                 const group = groups[groupKey];
@@ -323,19 +443,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     const limit = typeof savedLimit === "number" && savedLimit > 0 ? savedLimit : SESSIONS_PER_PAGE;
                     const visibleCount = Math.min(group.length, limit);
                     for (let j = 0; j < visibleCount; j++) {
-                        const session = group[j];
-                        const serverKey = session.serverId || "local";
-                        const directory = session.directory || "";
-                        const branch = directory ? branchRecord(serverKey, directory).branch : "";
-                        rows.push({
-                            kind: "session",
-                            key: `session:${serverKey}:${session.id}`,
-                            session,
-                            serverKey,
-                            serverLabel: names[serverKey] || String(serverKey),
-                            worktree: worktreeName(directory),
-                            branch,
-                        });
+                        rows.push(sessionEntry(group[j]));
                     }
                     if (group.length > visibleCount) {
                         rows.push({
@@ -356,7 +464,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const serverDigest = servers.map((s) => `${s.key}:${s.name || ""}:${s.label || ""}:${s.state || ""}`).join("|");
             const theme = Theme.Current();
             const themeKey = theme ? `${theme.id}:${theme.scheme || ""}` : "";
-            const version = `${sessionDigest}#${serverDigest}#${routedKey}#${JSON.stringify(uiState)}#${themeKey}#${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}`;
+            const version = `${sessionDigest}#${serverDigest}#${routedKey}#${JSON.stringify(uiState)}#${themeKey}#${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}`;
 
             function sessionRow(row) {
                 const session = row.session;
