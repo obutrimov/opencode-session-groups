@@ -93,7 +93,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 timeout: 10,
                             });
                             if (!res || !res.ok) {
-                                if (res && res.status === 404) break;
+                                if (res && res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) break;
                                 continue;
                             }
                             const data = res.json && res.json.data;
@@ -109,7 +109,6 @@ module.exports = plugin.defineWindow((ctx) => {
                     }
                 } finally {
                     job.record.branch = branch;
-                    job.record.loading = false;
                     branchActive -= 1;
                     pumpBranchQueue();
                     if (branch !== "") scheduleBranchFire();
@@ -122,7 +121,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const key = `${serverKey}\n${directory}`;
         const existing = branchCache[key];
         if (existing) return existing;
-        const record = { branch: "", loading: true };
+        const record = { branch: "" };
         branchCache[key] = record;
         branchQueue.push({ serverKey: serverKey || "local", directory, record });
         pumpBranchQueue();
@@ -541,24 +540,29 @@ module.exports = plugin.defineWindow((ctx) => {
                             w: 20,
                             h: 20,
                             onPress: view.Handler(async () => {
-                                const picked = await Menu.OpenAsync({
-                                    anchorKey: "session-groups-menu",
-                                    label: "Session options",
-                                    items: [
-                                        {
-                                            id: "group-by-project",
-                                            title: "Group by project",
-                                            detail: uiState.groupByProject ? "On" : "Off",
-                                            checked: uiState.groupByProject,
-                                        },
-                                        {
-                                            id: "latest-first",
-                                            title: "Latest first",
-                                            detail: uiState.latestFirst ? "On" : "Off",
-                                            checked: uiState.latestFirst,
-                                        },
-                                    ],
-                                });
+                                let picked;
+                                try {
+                                    picked = await Menu.OpenAsync({
+                                        anchorKey: "session-groups-menu",
+                                        label: "Session options",
+                                        items: [
+                                            {
+                                                id: "group-by-project",
+                                                title: "Group by project",
+                                                detail: uiState.groupByProject ? "On" : "Off",
+                                                checked: uiState.groupByProject,
+                                            },
+                                            {
+                                                id: "latest-first",
+                                                title: "Latest first",
+                                                detail: uiState.latestFirst ? "On" : "Off",
+                                                checked: uiState.latestFirst,
+                                            },
+                                        ],
+                                    });
+                                } catch (err) {
+                                    return;
+                                }
                                 if (picked === "group-by-project") {
                                     const value = stateValue();
                                     value.groupByProject = !value.groupByProject;

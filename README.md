@@ -5,12 +5,13 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 ## Features
 
 - Groups sessions by server, or by project via the header menu.
-- Expand and collapse each group; collapsed state is remembered.
-- Sorts sessions by latest activity first, with a toggle for oldest first.
+- Sorts sessions by latest activity first, or oldest first via the header menu.
+- Expands and collapses groups; collapsed state is remembered separately for server and project groupings.
 - Shows each session's worktree folder and current git branch.
 - Shows a spinner next to running sessions.
-- Clicking a row opens or focuses that session on its server.
-- Labels each row with its server.
+- Highlights the active session and opens/focuses sessions on their own server.
+- Labels every row with its server and shows a count on each group.
+- Hides subagent sessions and the built-in sidebar session list while the grouped view is active.
 
 ## Installation
 
@@ -33,3 +34,43 @@ Or clone anywhere and add the directory to the `plugins` array in `~/.config/ope
 ```
 
 OpenCode will ask you to enable the local plugin on first load. The plugin only requests UI and read-only access.
+
+## Options
+
+The defaults work with the default navigation layout. Both options can be set in the plugin entry if you need to adjust the list height for another layout or OS:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "/absolute/path/to/session-groups",
+      "options": {
+        "listHeight": 800,
+        "offset": 237
+      }
+    }
+  ]
+}
+```
+
+- `listHeight`: explicit height of the grouped session list in points. Overrides `offset`.
+- `offset`: chrome height subtracted from the measured window height when `listHeight` is not set. Defaults to `237`.
+
+## Development
+
+The plugin is plain CommonJS JavaScript using the Psychoscript plugin API. It has no dependencies.
+
+Run the tests with Node's built-in test runner:
+
+```sh
+node --test
+```
+
+## Structure
+
+```text
+plugin.toml        Plugin manifest and declared store
+init.js            Window half: sidebar slot, grouping, sorting, menu, branch/project loading
+icons/             Plugin SVG icons (chevrons, vertical menu, sessions header)
+test/              Node test suite using mocked OpenCode plugin services
+```
