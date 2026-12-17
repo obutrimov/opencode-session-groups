@@ -550,6 +550,66 @@ test("loads branches with retries, handles detached and non-git repos, and follo
     assert.deepEqual(env.taskErrors, []);
 });
 
+test("shows six sessions per group and reveals more in pages", async () => {
+    const sessions = [];
+    for (let i = 0; i < 8; i++) {
+        sessions.push(
+            makeSession({
+                id: `cloud-${i}`,
+                serverId: "cloud",
+                directory: "/repo/cloud",
+                title: `Cloud ${i}`,
+                updated: 100 + i,
+            })
+        );
+    }
+    for (let i = 0; i < 7; i++) {
+        sessions.push(
+            makeSession({
+                id: `studio-${i}`,
+                serverId: "studio",
+                directory: "/repo/studio",
+                title: `Studio ${i}`,
+                updated: 50 + i,
+            })
+        );
+    }
+    const env = loadPlugin({ sessions });
+    await env.renderLayoutProbe();
+    let tree = env.renderSidebar();
+    let labels = rowLabels(tree);
+    let cloudTitles = labels.filter((label) => label.startsWith("Cloud ")).map((label) => label.split(" — ")[0]);
+    let studioTitles = labels.filter((label) => label.startsWith("Studio ")).map((label) => label.split(" — ")[0]);
+    assert.deepEqual(cloudTitles, ["Cloud 7", "Cloud 6", "Cloud 5", "Cloud 4", "Cloud 3", "Cloud 2"]);
+    assert.deepEqual(studioTitles, ["Studio 6", "Studio 5", "Studio 4", "Studio 3", "Studio 2", "Studio 1"]);
+    let moreRows = rowsOf(tree).filter((row) => (row.props.label || "").startsWith("Show more"));
+    assert.deepEqual(
+        moreRows.map((row) => row.props.label),
+        ["Show more, 2 remaining", "Show more, 1 remaining"]
+    );
+
+    moreRows[0].props.onPress();
+    assert.equal(env.storeValue.visibleServers.cloud, 12);
+    tree = env.renderSidebar();
+    labels = rowLabels(tree);
+    cloudTitles = labels.filter((label) => label.startsWith("Cloud ")).map((label) => label.split(" — ")[0]);
+    studioTitles = labels.filter((label) => label.startsWith("Studio ")).map((label) => label.split(" — ")[0]);
+    assert.deepEqual(cloudTitles, ["Cloud 7", "Cloud 6", "Cloud 5", "Cloud 4", "Cloud 3", "Cloud 2", "Cloud 1", "Cloud 0"]);
+    assert.deepEqual(studioTitles, ["Studio 6", "Studio 5", "Studio 4", "Studio 3", "Studio 2", "Studio 1"]);
+    moreRows = rowsOf(tree).filter((row) => (row.props.label || "").startsWith("Show more"));
+    assert.deepEqual(
+        moreRows.map((row) => row.props.label),
+        ["Show more, 1 remaining"]
+    );
+
+    moreRows[0].props.onPress();
+    tree = env.renderSidebar();
+    assert.ok(!rowLabels(tree).some((label) => label.startsWith("Show more")));
+    assert.equal(rowLabels(tree).filter((label) => label.startsWith("Studio ")).length, 7);
+    assert.equal(env.storeValue.visibleServers.studio, 12);
+    assert.deepEqual(env.taskErrors, []);
+});
+
 test("applies window height and option overrides, and renders the empty state", async () => {
     let env = loadPlugin({
         sessions: [],

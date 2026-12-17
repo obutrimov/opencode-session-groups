@@ -10,6 +10,7 @@ const ui = require("@opencode/ui");
 // (header, actions, tabs gap, padding) takes the rest. Tuned for the Tabs side layout.
 const LIST_HEIGHT_OFFSET = 237;
 const MIN_LIST_HEIGHT = 120;
+const SESSIONS_PER_PAGE = 6;
 
 function serverName(server, key) {
     if (server && server.name) return server.name;
@@ -181,6 +182,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const state = Store.Value("ui", {
         collapsedServers: {},
         collapsedProjects: {},
+        visibleServers: {},
+        visibleProjects: {},
         groupByProject: false,
         latestFirst: true,
     });
@@ -190,6 +193,8 @@ module.exports = plugin.defineWindow((ctx) => {
         return {
             collapsedServers: value.collapsedServers || {},
             collapsedProjects: value.collapsedProjects || {},
+            visibleServers: value.visibleServers || {},
+            visibleProjects: value.visibleProjects || {},
             groupByProject: value.groupByProject === true,
             latestFirst: value.latestFirst !== false,
         };
@@ -199,6 +204,8 @@ module.exports = plugin.defineWindow((ctx) => {
         state.Set({
             collapsedServers: value.collapsedServers,
             collapsedProjects: value.collapsedProjects,
+            visibleServers: value.visibleServers,
+            visibleProjects: value.visibleProjects,
             groupByProject: value.groupByProject,
             latestFirst: value.latestFirst,
         });
@@ -214,6 +221,22 @@ module.exports = plugin.defineWindow((ctx) => {
             next[keys[i]] = source[keys[i]];
         }
         next[key] = !next[key];
+        const updated = Object.assign({}, value);
+        updated[field] = next;
+        saveState(updated);
+    }
+
+    function showMore(groupKey, projectMode) {
+        const value = stateValue();
+        const field = projectMode ? "visibleProjects" : "visibleServers";
+        const source = value[field];
+        const current = typeof source[groupKey] === "number" && source[groupKey] > 0 ? source[groupKey] : SESSIONS_PER_PAGE;
+        const next = {};
+        const keys = Object.keys(source);
+        for (let i = 0; i < keys.length; i++) {
+            next[keys[i]] = source[keys[i]];
+        }
+        next[groupKey] = current + SESSIONS_PER_PAGE;
         const updated = Object.assign({}, value);
         updated[field] = next;
         saveState(updated);
@@ -280,6 +303,7 @@ module.exports = plugin.defineWindow((ctx) => {
             });
 
             const collapsedMap = byProject ? uiState.collapsedProjects : uiState.collapsedServers;
+            const visibleMap = byProject ? uiState.visibleProjects : uiState.visibleServers;
             const rows = [];
             for (let i = 0; i < order.length; i++) {
                 const groupKey = order[i];
@@ -295,7 +319,10 @@ module.exports = plugin.defineWindow((ctx) => {
                     collapsed,
                 });
                 if (!collapsed) {
-                    for (let j = 0; j < group.length; j++) {
+                    const savedLimit = visibleMap[groupKey];
+                    const limit = typeof savedLimit === "number" && savedLimit > 0 ? savedLimit : SESSIONS_PER_PAGE;
+                    const visibleCount = Math.min(group.length, limit);
+                    for (let j = 0; j < visibleCount; j++) {
                         const session = group[j];
                         const serverKey = session.serverId || "local";
                         const directory = session.directory || "";
@@ -308,6 +335,15 @@ module.exports = plugin.defineWindow((ctx) => {
                             serverLabel: names[serverKey] || String(serverKey),
                             worktree: worktreeName(directory),
                             branch,
+                        });
+                    }
+                    if (group.length > visibleCount) {
+                        rows.push({
+                            kind: "more",
+                            key: `more:${byProject ? "p" : "s"}:${groupKey}`,
+                            groupKey,
+                            groupByProject: byProject,
+                            remaining: group.length - visibleCount,
                         });
                     }
                 }
@@ -503,6 +539,50 @@ module.exports = plugin.defineWindow((ctx) => {
                 );
             }
 
+            function moreRow(row) {
+                return ui.row(
+                    {
+                        key: row.key,
+                        role: "button",
+                        label: `Show more, ${row.remaining} remaining`,
+                        help: "Show more sessions",
+                        w: "full",
+                        h: 28,
+                        px: 6,
+                        gap: 6,
+                        align: "center",
+                        radius: 4,
+                        hover: "surface-hover",
+                        press: "surface-press",
+                        onPress: view.Handler(() => showMore(row.groupKey, row.groupByProject)),
+                    },
+                    [
+                        ui.icon("chevron-down", {
+                            key: `${row.key}:chevron`,
+                            size: 12,
+                            color: "icon-weak",
+                            shrink: true,
+                        }),
+                        ui.text("Show more", {
+                            key: `${row.key}:label`,
+                            size: 12,
+                            weight: "medium",
+                            color: "text-weak",
+                            noWrap: true,
+                            truncate: true,
+                            shrink: true,
+                            grow: 1,
+                        }),
+                        ui.text(String(row.remaining), {
+                            key: `${row.key}:remaining`,
+                            size: 11,
+                            color: "text-faint",
+                            noWrap: true,
+                        }),
+                    ]
+                );
+            }
+
             return view.Memo("session-groups-section", version, () => {
                 const header = ui.row(
                     {
@@ -592,7 +672,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         rowKey: (index) => rows[index].key,
                         renderRow: (index) => {
                             const row = rows[index];
-                            return row.kind === "group" ? groupRow(row) : sessionRow(row);
+                            return row.kind === "group" ? groupRow(row) : row.kind === "more" ? moreRow(row) : sessionRow(row);
                         },
                     });
 

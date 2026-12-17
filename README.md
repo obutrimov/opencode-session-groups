@@ -7,6 +7,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Groups sessions by server, or by project via the header menu.
 - Sorts sessions by latest activity first, or oldest first via the header menu.
 - Expands and collapses groups; collapsed state is remembered separately for server and project groupings.
+- Shows six sessions per expanded group with a **Show more** row that reveals the next six.
 - Shows each session's worktree folder and current git branch.
 - Shows a spinner next to running sessions.
 - Highlights the active session and opens/focuses sessions on their own server.
