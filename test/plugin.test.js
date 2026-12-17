@@ -587,6 +587,14 @@ test("shows six sessions per group and reveals more in pages", async () => {
         moreRows.map((row) => row.props.label),
         ["Show more, 2 remaining", "Show more, 1 remaining"]
     );
+    for (const moreRow of moreRows) {
+        assert.equal(moreRow.props.justify, "center");
+        assert.equal(moreRow.children.length, 1);
+        assert.equal(moreRow.children[0].type, "text");
+        assert.equal(moreRow.children[0].props.content, "Show more");
+        assert.equal(moreRow.children[0].props.textAlign, "center");
+        assert.ok(!findFirst(moreRow, (node) => node.type === "icon"));
+    }
 
     moreRows[0].props.onPress();
     assert.equal(env.storeValue.visibleServers.cloud, 12);

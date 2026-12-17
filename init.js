@@ -549,35 +549,21 @@ module.exports = plugin.defineWindow((ctx) => {
                         w: "full",
                         h: 28,
                         px: 6,
-                        gap: 6,
                         align: "center",
+                        justify: "center",
                         radius: 4,
                         hover: "surface-hover",
                         press: "surface-press",
                         onPress: view.Handler(() => showMore(row.groupKey, row.groupByProject)),
                     },
                     [
-                        ui.icon("chevron-down", {
-                            key: `${row.key}:chevron`,
-                            size: 12,
-                            color: "icon-weak",
-                            shrink: true,
-                        }),
                         ui.text("Show more", {
                             key: `${row.key}:label`,
                             size: 12,
                             weight: "medium",
                             color: "text-weak",
                             noWrap: true,
-                            truncate: true,
-                            shrink: true,
-                            grow: 1,
-                        }),
-                        ui.text(String(row.remaining), {
-                            key: `${row.key}:remaining`,
-                            size: 11,
-                            color: "text-faint",
-                            noWrap: true,
+                            textAlign: "center",
                         }),
                     ]
                 );
