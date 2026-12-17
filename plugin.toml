@@ -1,0 +1,9 @@
+id = "session-groups"
+name = "Sessions by server"
+version = "1.0.0"
+contract = "1.21"
+description = "Groups sidebar sessions by server and labels each row with its server"
+
+[[stores]]
+name = "ui"
+scope = "global"
