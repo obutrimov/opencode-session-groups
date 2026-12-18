@@ -48,8 +48,7 @@ OpenCode will ask you to enable the local plugin on first load. The plugin reque
 
 - **Click a session:** open and focus it on its server.
 - **Hover or focus a session:** show the rich session tooltip and reveal the pin button before the trash button (replacing any running spinner while hovered) to pin or unpin the session, and delete the session after confirmation.
-- **Middle-click a session:** open it in the background.
-- **Right-click a session:** open in background, pin/unpin, copy directory, copy session ID, or delete the session.
+- **Right-click a session:** pin/unpin, copy directory, copy session ID, or delete the session.
 - **Right-click a group:** expand/collapse, move up/down, show fewer, collapse/expand all, or reset custom order.
 - **Group chevron:** expand or collapse the group from the keyboard or pointer.
 - **Header options button:** toggle group by project and latest-first sorting.

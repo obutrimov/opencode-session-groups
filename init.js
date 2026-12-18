@@ -376,11 +376,11 @@ module.exports = plugin.defineWindow((ctx) => {
                     loaders.ensureProjectForMissing(missing.serverKey, missing.projectId);
                 }
 
-                function openSession(row, focus) {
+                function openSession(row) {
                     Tabs.Open({
                         server: row.serverKey,
                         sessionId: row.session.id,
-                        focus,
+                        focus: true,
                     });
                 }
 
@@ -402,7 +402,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
                 async function handleSessionContextMenu(row, event) {
                     const items = [
-                        { id: "open-background", title: "Open in background" },
                         {
                             id: "toggle-pin",
                             title: row.pinned ? "Unpin session" : "Pin session",
@@ -415,9 +414,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     items.push({ id: "delete-session", title: "Delete session", danger: true });
                     const picked = await openContextMenu(event, "Session actions", items);
                     if (!picked) return;
-                    if (picked === "open-background") {
-                        openSession(row, false);
-                    } else if (picked === "toggle-pin") {
+                    if (picked === "toggle-pin") {
                         stateModule.togglePinSession(state, row.serverKey, row.session.id);
                     } else if (picked === "copy-directory") {
                         copyText(row.session.directory);
@@ -812,8 +809,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 minW: 0,
                                 gap: 1,
                                 focusable: true,
-                                onPress: view.Handler(() => openSession(row, true)),
-                                onMiddlePress: view.Handler(() => openSession(row, false)),
+                                onPress: view.Handler(() => openSession(row)),
                             },
                             rowChildren
                         ),

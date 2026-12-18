@@ -1840,7 +1840,7 @@ test("shows an unread accent dot and a divider between the inbox and groups", as
     assert.deepEqual(env.taskErrors, []);
 });
 
-test("supports focus, middle-click, menu triggers, and clean group header feedback", async () => {
+test("supports focus, menu triggers, and clean group header feedback", async () => {
     const sessions = [
         makeSession({ id: "one", serverId: "studio", title: "One", directory: "/repo/app" }),
         ...Array.from({ length: 7 }, (_, index) =>
@@ -1855,8 +1855,9 @@ test("supports focus, middle-click, menu triggers, and clean group header feedba
     const sessionRow = sessionRows(tree).find((row) => row.props.label.startsWith("One"));
     assert.ok(sessionRow);
     assert.equal(sessionRow.props.focusable, true);
-    sessionRow.props.onMiddlePress();
-    assert.deepEqual(env.opened, [{ server: "studio", sessionId: "one", focus: false }]);
+    assert.equal(sessionRow.props.onMiddlePress, undefined);
+    sessionRow.props.onPress();
+    assert.deepEqual(env.opened, [{ server: "studio", sessionId: "one", focus: true }]);
     const moreRow = rowsOf(tree).find((row) => (row.props.label || "").startsWith("Show more"));
     assert.equal(moreRow.props.focusable, true);
 
@@ -1977,7 +1978,7 @@ test("opens group context menus for ordering, paging, collapse, and reset action
     assert.deepEqual(env.taskErrors, []);
 });
 
-test("opens session context menus with background, directory, and id actions", async () => {
+test("opens session context menus with pin, directory, and id actions", async () => {
     const sessions = [
         makeSession({ id: "one", serverId: "studio", directory: "/repo/app", title: "One" }),
         makeSession({ id: "nodir", serverId: "studio", directory: "", title: "No directory" }),
@@ -1989,16 +1990,16 @@ test("opens session context menus with background, directory, and id actions", a
     const oneRoot = sessionRowRoot(tree, "One");
     const oneFrame = frameOfRow(oneRoot);
 
-    env.menuPicks.push("open-background");
+    env.menuPicks.push(null);
     await oneFrame.props.onContextMenu({ x: 5, y: 6 });
     assert.equal(env.menuCalls[0].x, 5);
     assert.equal(env.menuCalls[0].y, 6);
     assert.equal(env.menuCalls[0].label, "Session actions");
     assert.deepEqual(
         env.menuCalls[0].items.map((item) => item.id),
-        ["open-background", "toggle-pin", "copy-directory", "copy-session-id", "delete-session"]
+        ["toggle-pin", "copy-directory", "copy-session-id", "delete-session"]
     );
-    assert.deepEqual(env.opened, [{ server: "studio", sessionId: "one", focus: false }]);
+    assert.deepEqual(env.opened, []);
 
     env.menuPicks.push("copy-directory");
     await oneFrame.props.onContextMenu({ x: 5, y: 6 });
@@ -2014,7 +2015,7 @@ test("opens session context menus with background, directory, and id actions", a
     const lastMenu = env.menuCalls[env.menuCalls.length - 1];
     assert.deepEqual(
         lastMenu.items.map((item) => item.id),
-        ["open-background", "toggle-pin", "copy-session-id", "delete-session"]
+        ["toggle-pin", "copy-session-id", "delete-session"]
     );
     assert.deepEqual(env.taskErrors, []);
 });
