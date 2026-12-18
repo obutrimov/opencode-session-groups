@@ -115,6 +115,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const projectsChanged = ctx.CreateSignal();
     const unreadChanged = ctx.CreateSignal();
     const deletionsChanged = ctx.CreateSignal();
+    const archiveChanged = ctx.CreateSignal();
     const hoverChanged = ctx.CreateSignal();
     let hoveredRowKey = "";
 
@@ -133,6 +134,20 @@ module.exports = plugin.defineWindow((ctx) => {
             stateModule.unpinSession(state, serverKey, sessionId),
     });
     loaders.wire();
+
+    function noteArchivedSession(event, archived) {
+        if (!event || !event.data) return;
+        const sessionId = event.data.sessionID || event.data.id;
+        if (!sessionId) return;
+        const serverKey = event.serverId || "local";
+        const key = `${serverKey}\n${sessionId}`;
+        if (archived) {
+            archivedSessions[key] = true;
+        } else {
+            delete archivedSessions[key];
+        }
+        archiveChanged.Fire();
+    }
 
     let rightHeight = 0;
     ctx.AddSlot({
@@ -162,9 +177,44 @@ module.exports = plugin.defineWindow((ctx) => {
         return JSON.stringify(stateValue());
     }
 
+    if (typeof ctx.AddSetting === "function") {
+        ctx.AddSetting({
+            id: "archive-button",
+            title: "Show archive button",
+            description: "Show a hover button on session rows to archive the session.",
+            keywords: "archive session row hover",
+            render: (view) => {
+                const current = stateValue();
+                return ui.switch({
+                    key: "session-groups-archive-button",
+                    label: "Show archive button",
+                    checked: current.showArchiveButton,
+                    onChange: view.Handler((event) => {
+                        stateModule.setShowArchiveButton(
+                            state,
+                            Boolean(event && event.checked)
+                        );
+                    }),
+                });
+            },
+        });
+    }
+
     const deletedSessions = {};
     const deletingSessions = {};
     const deleteGuards = {};
+    const archivedSessions = {};
+    const archivingSessions = {};
+    const archiveGuards = {};
+
+    if (Server && typeof Server.OnEvent === "function") {
+        Server.OnEvent("session.archived", { server: "*" }).Connect((event) =>
+            noteArchivedSession(event, true)
+        );
+        Server.OnEvent("session.unarchived", { server: "*" }).Connect((event) =>
+            noteArchivedSession(event, false)
+        );
+    }
 
     function currentGroupKeys(projectMode) {
         const value = stateValue();
@@ -176,6 +226,7 @@ module.exports = plugin.defineWindow((ctx) => {
             unreadByServer: loaders.getUnreadByServer(),
             projectNames: loaders.getProjectNames(),
             deletedSessions,
+            archivedSessions,
             branchFor: () => "",
         });
         return data.order;
@@ -264,6 +315,64 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    function cleanupArchivedSessions(sessionList) {
+        const keys = Object.keys(archivedSessions);
+        if (keys.length === 0) return;
+        const present = {};
+        for (let i = 0; i < sessionList.length; i++) {
+            const session = sessionList[i];
+            if (!session || !session.id) continue;
+            present[`${session.serverId || "local"}\n${session.id}`] = true;
+        }
+        for (let i = 0; i < keys.length; i++) {
+            if (!present[keys[i]]) delete archivedSessions[keys[i]];
+        }
+    }
+
+    async function archiveSession(row) {
+        if (!row || !row.session || !row.session.id) return false;
+        const session = row.session;
+        const serverKey = row.serverKey || session.serverId || "local";
+        const sessionId = session.id;
+        const sessionKey = `${serverKey}\n${sessionId}`;
+        if (archiveGuards[sessionKey] || archivingSessions[sessionKey]) return false;
+        archiveGuards[sessionKey] = true;
+        archivingSessions[sessionKey] = true;
+        archivedSessions[sessionKey] = true;
+        archiveChanged.Fire();
+        let ok = false;
+        let detail = "Try again.";
+        try {
+            const res = await Server.RequestAsync(
+                "PATCH",
+                `/api/session/${Server.EncodeUri(sessionId)}`,
+                { archived: true },
+                { server: serverKey, timeout: 10 }
+            );
+            if (res && res.ok) {
+                ok = true;
+            } else if (res && res.status) {
+                detail = `Server returned ${res.status}`;
+            }
+        } catch (err) {
+            detail = err && err.message ? String(err.message) : "Try again.";
+        }
+        delete archivingSessions[sessionKey];
+        delete archiveGuards[sessionKey];
+        if (runtime.isDisposed()) return ok;
+        if (ok) {
+            loaders.removeUnread(serverKey, sessionId);
+            archiveChanged.Fire();
+            return true;
+        }
+        delete archivedSessions[sessionKey];
+        archiveChanged.Fire();
+        if (Toast && typeof Toast.Error === "function") {
+            Toast.Error("Failed to archive session", detail);
+        }
+        return false;
+    }
+
     if (typeof ctx.AddCommand === "function") {
         ctx.AddCommand({
             id: "toggle-group-by-project",
@@ -347,11 +456,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 sessionDigest,
                 `r:${routedKey}:${routed ? routed.version || "" : ""}`,
                 `t:${themeKey}`,
-                `h:${layoutHeight}:${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}:${deletionsChanged.Version()}:${hoverChanged.Version()}`,
+                `h:${layoutHeight}:${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}:${deletionsChanged.Version()}:${archiveChanged.Version()}:${hoverChanged.Version()}`,
             ].join("#");
 
             return view.Memo("session-groups-section", version, () => {
                 cleanupDeletedSessions(sessions);
+                cleanupArchivedSessions(sessions);
                 const currentState = stateValue();
                 const modelData = model.buildRowModel({
                     sessions,
@@ -361,6 +471,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     unreadByServer: loaders.getUnreadByServer(),
                     projectNames: loaders.getProjectNames(),
                     deletedSessions,
+                    archivedSessions,
                     deletingSessions,
                     hoveredRowKey,
                     branchFor: (serverKey, directory) => loaders.branchRecord(serverKey, directory).branch,
@@ -763,10 +874,41 @@ module.exports = plugin.defineWindow((ctx) => {
                     labelParts.push(row.serverLabel);
                     if (row.pinned) labelParts.push("pinned");
 
+                    const showArchiveButton = currentState.showArchiveButton !== false;
                     const actionChildren = [];
                     if (status.running && !row.hovered) {
                         actionChildren.push(
                             ui.loader({ key: `${row.key}:loader`, size: 12, help: "Running" })
+                        );
+                    }
+                    if (showArchiveButton) {
+                        actionChildren.push(
+                            ui.box(
+                                {
+                                    key: `${row.key}:archive`,
+                                    role: "button",
+                                    label: `Archive ${row.title}`,
+                                    help: "Archive session",
+                                    pin: { top: 0, left: 0 },
+                                    w: 18,
+                                    h: 18,
+                                    center: true,
+                                    radius: 4,
+                                    focusable: true,
+                                    revealOnHover: true,
+                                    hover: "surface-hover",
+                                    press: "surface-press",
+                                    onPress: view.Handler(() => archiveSession(row)),
+                                },
+                                [
+                                    ui.icon("archive", {
+                                        key: `${row.key}:archive-icon`,
+                                        size: 12,
+                                        color: "icon-weak",
+                                        shrink: true,
+                                    }),
+                                ]
+                            )
                         );
                     }
                     actionChildren.push(
@@ -776,7 +918,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 role: "button",
                                 label: `Delete ${row.title}`,
                                 help: "Delete session",
-                                pin: { top: 0, left: 0 },
+                                pin: { top: 0, right: 0 },
                                 w: 18,
                                 h: 18,
                                 center: true,
@@ -816,7 +958,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         ui.row(
                             {
                                 key: `${row.key}:actions`,
-                                w: 38,
+                                w: showArchiveButton ? 58 : 38,
                                 h: 18,
                                 gap: 2,
                                 align: "center",
@@ -858,7 +1000,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 ui.box(
                                     {
                                         key: `${row.key}:action`,
-                                        w: 18,
+                                        w: showArchiveButton ? 38 : 18,
                                         h: 18,
                                         center: true,
                                     },

@@ -15,6 +15,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Shows a rich hover tooltip to the right of each session row with the title, relative activity age, project, server, worktree, branch, and status.
 - Shows a spinner in the right-side action slot for busy sessions and accessible semantic indicators for `waiting-permission`, `waiting-question`, and `error` statuses.
 - Deletes sessions from a hover trash button (replacing the running spinner while hovered) or the session context menu after confirmation, hides them optimistically, and reports failures with a toast.
+- Archives sessions from a separate hover archive button, hides them optimistically, and restores them if the server rejects the write. Archive and delete are independent actions.
 - Highlights the active session and opens/focuses sessions on their own server.
 - Shows a server badge on ungrouped inbox rows and project-grouped rows; server-grouped rows omit it.
 - Hides subagent sessions and the built-in sidebar session list while the grouped view is active.
@@ -62,6 +63,12 @@ Registered in the OpenCode command palette:
 - `Session groups: Toggle latest first`
 - `Session groups: Collapse all groups`
 - `Session groups: Expand all groups`
+
+## Settings
+
+Open **Settings → Plugins → Sessions by server** to configure the plugin:
+
+- **Show archive button**: show the hover archive button on session rows. Defaults to on.
 
 ## Options
 

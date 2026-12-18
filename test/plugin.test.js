@@ -64,6 +64,7 @@ function createUi() {
         icon: (name, props) => makeNode("icon", Object.assign({}, props, { name })),
         iconButton: (props) => makeNode("icon-button", props),
         loader: (props) => makeNode("loader", props),
+        switch: (props) => makeNode("switch", props),
         dragItem: (props, children) => makeNode("drag-item", props, children),
         dropZone: (props, children) => makeNode("drop-zone", props, children),
         virtualList: (props) => makeNode("virtual-list", props),
@@ -172,6 +173,7 @@ function loadPlugin(config = {}) {
         opened: [],
         copied: [],
         commands: {},
+        settings: {},
         menuCalls: [],
         menuPicks: config.menuPicks || [],
         dialogCalls: [],
@@ -365,6 +367,15 @@ function loadPlugin(config = {}) {
                 Refresh() {},
             };
         },
+        AddSetting(spec) {
+            env.settings[spec.id] = spec;
+            return {
+                Withdraw() {
+                    delete env.settings[spec.id];
+                },
+                Refresh() {},
+            };
+        },
     };
 
     const originalLoad = Module._load;
@@ -419,6 +430,11 @@ function loadPlugin(config = {}) {
         assert.ok(slot, "window.right layout probe should be registered");
         slot.render(createView(env), { height });
         await flush(4);
+    };
+    env.renderSetting = (id) => {
+        const setting = env.settings[id];
+        assert.ok(setting, `setting ${id} should be registered`);
+        return setting.render(createView(env));
     };
     return env;
 }
@@ -2291,7 +2307,7 @@ test("shows a hover trash button and aborts deletion when confirmation is cancel
     );
     assert.ok(container.children.includes(rowButton));
     assert.ok(container.children.includes(actionsRow));
-    assert.equal(actionsRow.props.w, 38);
+    assert.equal(actionsRow.props.w, 58);
     assert.equal(actionsRow.props.h, 18);
     assert.equal(actionsRow.props.shrink, false);
     assert.equal(actionsRow.children.length, 2);
@@ -2612,21 +2628,25 @@ test("renders running spinner in the delete slot and replaces it with delete on 
         runningRoot,
         (node) => node.type === "box" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":action")
     );
-    assert.equal(actionSlot.children.length, 2);
+    assert.equal(actionSlot.children.length, 3);
     assert.equal(actionSlot.children[0].type, "loader");
-    assert.equal(actionSlot.children[1].props.key.endsWith(":delete"), true);
+    assert.equal(actionSlot.children[1].props.key.endsWith(":archive"), true);
     assert.deepEqual(actionSlot.children[1].props.pin, { top: 0, left: 0 });
     assert.equal(actionSlot.children[1].props.revealOnHover, true);
+    assert.equal(actionSlot.children[2].props.key.endsWith(":delete"), true);
+    assert.deepEqual(actionSlot.children[2].props.pin, { top: 0, right: 0 });
+    assert.equal(actionSlot.children[2].props.revealOnHover, true);
 
-    // Hovering a running row hides the spinner so the delete button replaces it cleanly.
+    // Hovering a running row hides the spinner so the action buttons replace it cleanly.
     runningContainer.props.onHover({ entered: true });
     tree = env.renderSidebar();
     actionSlot = findFirst(
         sessionRowRoot(tree, "Running job"),
         (node) => node.type === "box" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":action")
     );
-    assert.equal(actionSlot.children.length, 1);
-    assert.equal(actionSlot.children[0].props.key.endsWith(":delete"), true);
+    assert.equal(actionSlot.children.length, 2);
+    assert.equal(actionSlot.children[0].props.key.endsWith(":archive"), true);
+    assert.equal(actionSlot.children[1].props.key.endsWith(":delete"), true);
     assert.equal(findFirst(sessionRowRoot(tree, "Running job"), (node) => node.type === "loader"), undefined);
 
     // Leaving restores the spinner in the exact same action slot.
@@ -2636,9 +2656,10 @@ test("renders running spinner in the delete slot and replaces it with delete on 
         sessionRowRoot(tree, "Running job"),
         (node) => node.type === "box" && node.props && typeof node.props.key === "string" && node.props.key.endsWith(":action")
     );
-    assert.equal(actionSlot.children.length, 2);
+    assert.equal(actionSlot.children.length, 3);
     assert.equal(actionSlot.children[0].type, "loader");
-    assert.equal(actionSlot.children[1].props.key.endsWith(":delete"), true);
+    assert.equal(actionSlot.children[1].props.key.endsWith(":archive"), true);
+    assert.equal(actionSlot.children[2].props.key.endsWith(":delete"), true);
 
     // Hovering any row updates hover state so the rich tooltip rebuilds for the hovered row.
     const idleIndex = rowsOf(tree).findIndex((row) =>
@@ -3012,7 +3033,7 @@ test("renders rich session hover tooltips with metadata and plugin-qualified ico
     const initialActions = initialRow.children[1];
     assert.equal(initialActions.type, "row");
     assert.equal(initialActions.props.key, "session:studio:rich:actions");
-    assert.equal(initialActions.props.w, 38);
+    assert.equal(initialActions.props.w, 58);
     assert.equal(initialActions.props.h, 18);
     assert.equal(initialActions.props.shrink, false);
     const initialTooltip = initialRow.children[2];
@@ -3043,13 +3064,13 @@ test("renders rich session hover tooltips with metadata and plugin-qualified ico
     assert.equal(targetCol.props.shrink, true);
     assert.equal(targetCol.props.minW, 0);
     const targetActions = targetRow.children[1];
-    assert.equal(targetActions.props.w, 38);
+    assert.equal(targetActions.props.w, 58);
     assert.equal(targetActions.props.shrink, false);
     assert.equal(targetActions.children[0].props.w, 18);
     assert.equal(targetActions.children[0].props.h, 18);
     assert.equal(targetActions.children[0].props.shrink, undefined);
     assert.equal(targetActions.children[0].children[0].props.shrink, undefined);
-    assert.equal(targetActions.children[1].props.w, 18);
+    assert.equal(targetActions.children[1].props.w, 38);
     assert.equal(targetActions.children[1].props.h, 18);
     assert.equal(targetActions.children[1].props.shrink, undefined);
     const targetRowTitle = findFirst(
@@ -3398,5 +3419,105 @@ test("hovering a session row in server-grouped mode lazily resolves its canonica
     );
     assert.equal(unhoveredTip.props.open, false);
     assert.equal(projectCalls(), 1);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+function archiveButtonFor(tree, title) {
+    const root = sessionRowRoot(tree, title);
+    return findFirst(
+        root,
+        (node) =>
+            node.props &&
+            typeof node.props.key === "string" &&
+            node.props.key.endsWith(":archive")
+    );
+}
+
+test("archives a session from the hover button and hides it optimistically", async () => {
+    const requests = [];
+    const env = loadPlugin({
+        sessions: [
+            makeSession({ id: "sess/1", serverId: "studio", title: "Archive me", updated: 50 }),
+            makeSession({ id: "other", serverId: "studio", title: "Keep me", updated: 10 }),
+        ],
+        requestAsync(method, requestPath, body, options) {
+            requests.push({ method, path: requestPath, body, options });
+            if (method === "PATCH") return { ok: true, status: 204 };
+            if (requestPath.startsWith("/api/session")) {
+                return { ok: true, status: 200, json: { data: [] } };
+            }
+            if (requestPath === "/api/project") return { ok: true, status: 200, json: [] };
+            if (requestPath === "/api/vcs") {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: { data: { provider: "git", branch: { current: "main" } } },
+                };
+            }
+            return { ok: false, status: 404 };
+        },
+    });
+    await env.renderLayoutProbe();
+    await flush(10);
+    let tree = env.renderSidebar();
+    const button = archiveButtonFor(tree, "Archive me");
+    assert.ok(button);
+    assert.equal(button.props.label, "Archive Archive me");
+    assert.equal(button.props.help, "Archive session");
+    assert.equal(button.props.revealOnHover, true);
+
+    await button.props.onPress();
+    const patch = requests.find((request) => request.method === "PATCH");
+    assert.ok(patch);
+    assert.equal(patch.path, "/api/session/sess%2F1");
+    assert.deepEqual(patch.body, { archived: true });
+    assert.equal(patch.options.server, "studio");
+    tree = env.renderSidebar();
+    assert.ok(!rowLabels(tree).some((label) => label.startsWith("Archive me")));
+    assert.ok(rowLabels(tree).some((label) => label.startsWith("Keep me")));
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("archive button can be disabled in settings and failures restore the row", async () => {
+    const env = loadPlugin({
+        sessions: [makeSession({ id: "one", serverId: "studio", title: "One" })],
+        requestAsync(method, requestPath) {
+            if (method === "PATCH") return { ok: false, status: 500 };
+            if (requestPath.startsWith("/api/session")) {
+                return { ok: true, status: 200, json: { data: [] } };
+            }
+            if (requestPath === "/api/project") return { ok: true, status: 200, json: [] };
+            if (requestPath === "/api/vcs") {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: { data: { provider: "git", branch: { current: "main" } } },
+                };
+            }
+            return { ok: false, status: 404 };
+        },
+    });
+    await env.renderLayoutProbe();
+    await flush(10);
+    let tree = env.renderSidebar();
+    assert.ok(archiveButtonFor(tree, "One"));
+
+    const setting = env.renderSetting("archive-button");
+    assert.equal(setting.type, "switch");
+    assert.equal(setting.props.checked, true);
+    setting.props.onChange({ checked: false });
+    assert.equal(env.storeValue.showArchiveButton, false);
+    tree = env.renderSidebar();
+    assert.equal(archiveButtonFor(tree, "One"), undefined);
+
+    setting.props.onChange({ checked: true });
+    tree = env.renderSidebar();
+    const button = archiveButtonFor(tree, "One");
+    assert.ok(button);
+    await button.props.onPress();
+    tree = env.renderSidebar();
+    assert.ok(rowLabels(tree).some((label) => label.startsWith("One")));
+    assert.equal(env.toastErrors.length, 1);
+    assert.equal(env.toastErrors[0].title, "Failed to archive session");
     assert.deepEqual(env.taskErrors, []);
 });

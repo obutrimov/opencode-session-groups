@@ -282,6 +282,7 @@ function buildRowModel(input) {
     const unreadByServer = input.unreadByServer || {};
     const projectNames = input.projectNames || {};
     const deletedSessions = input.deletedSessions || {};
+    const archivedSessions = input.archivedSessions || {};
     const deletingSessions = input.deletingSessions || {};
     const hoveredRowKey = typeof input.hoveredRowKey === "string" ? input.hoveredRowKey : "";
     const branchFor = typeof input.branchFor === "function" ? input.branchFor : () => "";
@@ -310,6 +311,7 @@ function buildRowModel(input) {
         const serverKey = session.serverId || "local";
         const sessionKey = `${serverKey}\n${session.id}`;
         if (deletedSessions[sessionKey] === true) continue;
+        if (archivedSessions[sessionKey] === true) continue;
         ensureUnread.set(serverKey, true);
         const routedHere = routed && (routed.serverId || "local") === serverKey && routed.id === session.id;
         const unreadMap = unreadByServer[serverKey];
