@@ -495,7 +495,14 @@ function groupRows(tree) {
 }
 
 function groupToggle(row) {
-    return findFirst(row, (node) => node.props && node.props.role === "button" && typeof node.props.onPress === "function");
+    return findFirst(
+        row,
+        (node) =>
+            node.props &&
+            node.props.role === "button" &&
+            typeof node.props.key === "string" &&
+            node.props.key.endsWith(":toggle")
+    );
 }
 
 function serverBadge(row) {
@@ -568,6 +575,7 @@ test("manifest and icon assets match the plugin contract", () => {
         "folder",
         "menu",
         "pin",
+        "plus",
         "server",
         "sessions",
         "trash",
@@ -2069,6 +2077,270 @@ test("registers commands for grouping, sorting, collapsing, and expanding", asyn
     assert.equal(preRender.storeValue.collapsedServers.studio, true);
 });
 
+test("renders a new session button on server groups with the most recent directory", async () => {
+    const sessions = [
+        makeSession({
+            id: "studio-old",
+            serverId: "studio",
+            directory: "/repo/old",
+            title: "Studio old",
+            updated: 10,
+        }),
+        makeSession({
+            id: "studio-new",
+            serverId: "studio",
+            directory: "/repo/new",
+            title: "Studio new",
+            updated: 30,
+        }),
+        makeSession({
+            id: "studio-newer-nodir",
+            serverId: "studio",
+            directory: "",
+            title: "Studio no dir",
+            updated: 90,
+        }),
+        makeSession({
+            id: "cloud-nodir",
+            serverId: "cloud",
+            directory: "",
+            title: "Cloud no dir",
+            updated: 20,
+        }),
+    ];
+    const env = loadPlugin({ sessions });
+    await env.renderLayoutProbe();
+    await flush(20);
+    const tree = env.renderSidebar();
+    const groups = groupRows(tree);
+    const studioGroup = groups.find((row) => row.props.label === "studio, 3 sessions");
+    const cloudGroup = groups.find((row) => row.props.label === "cloud, 1 session");
+    assert.ok(studioGroup);
+    assert.ok(cloudGroup);
+
+    const headerButton = (group, label, count) => {
+        const children = group.children;
+        const actionsIndex = children.findIndex(
+            (node) =>
+                node.type === "row" &&
+                typeof node.props.key === "string" &&
+                node.props.key.endsWith(":actions")
+        );
+        assert.ok(actionsIndex > 0, `group actions should render for ${label}`);
+        assert.equal(children.length - 1, actionsIndex, "group actions should be the last header child");
+        const actionsRow = children[actionsIndex];
+        assert.equal(actionsRow.props.gap, 2);
+        assert.equal(actionsRow.props.align, "center");
+        assert.equal(actionsRow.props.shrink, false);
+        assert.equal(actionsRow.children.length, 2);
+        const button = actionsRow.children[0];
+        assert.equal(button.type, "box");
+        assert.equal(button.props.key.endsWith(":new-session"), true);
+        assert.equal(button.props.role, "button");
+        assert.equal(button.props.label, `New session on ${label}`);
+        assert.equal(button.props.help, `New session on ${label}`);
+        assert.equal(button.props.w, 18);
+        assert.equal(button.props.h, 18);
+        assert.equal(button.props.center, true);
+        assert.equal(button.props.pb, 1);
+        assert.equal(button.props.radius, 4);
+        assert.equal(button.props.focusable, true);
+        assert.equal(button.props.hover, "surface-hover");
+        assert.equal(button.props.press, "surface-press");
+        assert.equal(button.props.shrink, undefined);
+        assert.equal(button.children.length, 1);
+        const icon = button.children[0];
+        assert.equal(icon.type, "icon");
+        assert.equal(icon.props.name, "session-groups:plus");
+        assert.equal(icon.props.key.endsWith(":new-session-icon"), true);
+        assert.equal(icon.props.size, 12);
+        assert.equal(icon.props.color, "icon-weak");
+        assert.equal(icon.props.shrink, undefined);
+        const countRow = actionsRow.children[1];
+        assert.equal(countRow.type, "row");
+        assert.equal(countRow.props.key.endsWith(":count"), true);
+        assert.equal(countRow.props.minW, 18);
+        assert.equal(countRow.props.h, 18);
+        assert.equal(countRow.props.pt, 2);
+        assert.equal(countRow.props.pr, 2);
+        assert.equal(countRow.props.justify, "end");
+        assert.equal(countRow.props.align, "center");
+        assert.equal(countRow.props.shrink, false);
+        assert.equal(countRow.children.length, 1);
+        const countText = countRow.children[0];
+        assert.equal(countText.type, "text");
+        assert.equal(countText.props.content, String(count));
+        assert.equal(countText.props.size, 11);
+        assert.equal(countText.props.color, "text-faint");
+        assert.equal(countText.props.noWrap, true);
+        assert.equal(countText.props.tabular, true);
+        assert.equal(countText.props.textAlign, "end");
+        return button;
+    };
+
+    const studioButton = headerButton(studioGroup, "studio", 3);
+    const cloudButton = headerButton(cloudGroup, "cloud", 1);
+
+    studioButton.props.onPress();
+    cloudButton.props.onPress();
+    assert.deepEqual(env.opened, [
+        { server: "studio", directory: "/repo/new", focus: true },
+        { server: "cloud", focus: true },
+    ]);
+    assert.equal("directory" in env.opened[1], false);
+
+    const projectEnv = loadPlugin({
+        sessions: [
+            makeSession({
+                id: "project-one",
+                serverId: "studio",
+                directory: "/repo/app",
+                title: "Project one",
+                updated: 10,
+            }),
+        ],
+        projects: {
+            studio: [{ id: "project-app", name: "App", canonical: "/repo/app" }],
+        },
+        initialState: { groupByProject: true, latestFirst: true },
+    });
+    await projectEnv.renderLayoutProbe();
+    await flush(20);
+    const projectTree = projectEnv.renderSidebar();
+    const projectGroups = groupRows(projectTree);
+    assert.equal(projectGroups.length, 1);
+    assert.equal(
+        findFirst(
+            projectGroups[0],
+            (node) =>
+                node.props &&
+                typeof node.props.key === "string" &&
+                node.props.key.endsWith(":new-session")
+        ),
+        undefined
+    );
+    const projectActions = projectGroups[0].children[projectGroups[0].children.length - 1];
+    assert.equal(projectActions.type, "row");
+    assert.equal(projectActions.props.key.endsWith(":actions"), true);
+    assert.equal(projectActions.props.gap, 2);
+    assert.equal(projectActions.props.align, "center");
+    assert.equal(projectActions.props.shrink, false);
+    assert.equal(projectActions.children.length, 1);
+    const projectCount = projectActions.children[0];
+    assert.equal(projectCount.type, "row");
+    assert.equal(projectCount.props.key.endsWith(":count"), true);
+    assert.equal(projectCount.props.minW, 18);
+    assert.equal(projectCount.props.h, 18);
+    assert.equal(projectCount.props.pr, 2);
+    assert.equal(projectCount.props.justify, "end");
+    assert.equal(projectCount.props.align, "center");
+    assert.equal(projectCount.props.shrink, false);
+    assert.equal(projectCount.children.length, 1);
+    assert.equal(projectCount.children[0].type, "text");
+    assert.equal(projectCount.children[0].props.content, "1");
+    assert.equal(projectCount.children[0].props.tabular, true);
+    assert.equal(projectCount.children[0].props.textAlign, "end");
+    assert.deepEqual(env.taskErrors, []);
+    assert.deepEqual(projectEnv.taskErrors, []);
+});
+
+test("adds a hover new session button to each session row", async () => {
+    const env = loadPlugin({
+        sessions: [
+            makeSession({
+                id: "with-dir",
+                serverId: "studio",
+                directory: "/repo/work",
+                title: "With directory",
+                updated: 20,
+            }),
+            makeSession({
+                id: "no-dir",
+                serverId: "cloud",
+                directory: "",
+                title: "No directory",
+                updated: 10,
+            }),
+        ],
+    });
+    await env.renderLayoutProbe();
+    await flush(20);
+    const tree = env.renderSidebar();
+
+    const rows = [
+        {
+            title: "With directory",
+            label: "New session in work",
+        },
+        {
+            title: "No directory",
+            label: "New session on cloud",
+        },
+    ];
+    for (let i = 0; i < rows.length; i++) {
+        const expected = rows[i];
+        const { root, row: actionsRow } = actionsRowFor(tree, expected.title);
+        assert.equal(actionsRow.children.length, 3);
+        assert.equal(actionsRow.children[0].type, "box");
+        assert.equal(actionsRow.children[0].props.key.endsWith(":new-session"), true);
+        assert.equal(actionsRow.children[1].type, "box");
+        assert.equal(actionsRow.children[1].props.key.endsWith(":pin"), true);
+        assert.equal(actionsRow.children[2].type, "box");
+        assert.equal(actionsRow.children[2].props.key.endsWith(":action"), true);
+
+        const newButton = actionsRow.children[0];
+        assert.equal(newButton.props.role, "button");
+        assert.equal(newButton.props.w, 18);
+        assert.equal(newButton.props.h, 18);
+        assert.equal(newButton.props.center, true);
+        assert.equal(newButton.props.radius, 4);
+        assert.equal(newButton.props.focusable, true);
+        assert.equal(newButton.props.hover, "surface-hover");
+        assert.equal(newButton.props.press, "surface-press");
+        assert.equal(newButton.props.revealOnHover, true);
+        assert.equal(newButton.props.label, expected.label);
+        assert.equal(newButton.props.help, expected.label);
+        assert.equal(newButton.children.length, 1);
+        const icon = newButton.children[0];
+        assert.equal(icon.type, "icon");
+        assert.equal(icon.props.name, "session-groups:plus");
+        assert.equal(icon.props.key.endsWith(":new-session-icon"), true);
+        assert.equal(icon.props.size, 12);
+        assert.equal(icon.props.color, "icon-weak");
+
+        const sessionButton = findFirst(root, isSessionButton);
+        assert.ok(sessionButton);
+        assert.equal(
+            findFirst(
+                sessionButton,
+                (node) =>
+                    node.props &&
+                    typeof node.props.key === "string" &&
+                    node.props.key.endsWith(":new-session")
+            ),
+            undefined
+        );
+        assert.equal(
+            findFirst(
+                sessionButton,
+                (node) =>
+                    node.props &&
+                    typeof node.props.key === "string" &&
+                    node.props.key.endsWith(":new-session-icon")
+            ),
+            undefined
+        );
+
+        newButton.props.onPress();
+    }
+    assert.deepEqual(env.opened, [
+        { server: "studio", directory: "/repo/work", focus: true },
+        { server: "cloud", focus: true },
+    ]);
+    assert.equal("directory" in env.opened[1], false);
+    assert.deepEqual(env.taskErrors, []);
+});
+
 test("memoizes unchanged frames and invalidates on state, theme, sessions, servers, and signals", async () => {
     const sessions = [makeSession({ id: "memo", serverId: "studio", title: "Memo", updated: 10 })];
     const config = {
@@ -2291,14 +2563,16 @@ test("shows a hover trash button and aborts deletion when confirmation is cancel
     );
     assert.ok(container.children.includes(rowButton));
     assert.ok(container.children.includes(actionsRow));
-    assert.equal(actionsRow.props.w, 38);
+    assert.equal(actionsRow.props.w, 58);
     assert.equal(actionsRow.props.h, 18);
     assert.equal(actionsRow.props.shrink, false);
-    assert.equal(actionsRow.children.length, 2);
+    assert.equal(actionsRow.children.length, 3);
     assert.equal(actionsRow.children[0].type, "box");
-    assert.equal(actionsRow.children[0].props.key.endsWith(":pin"), true);
+    assert.equal(actionsRow.children[0].props.key.endsWith(":new-session"), true);
     assert.equal(actionsRow.children[1].type, "box");
-    assert.equal(actionsRow.children[1].props.key.endsWith(":action"), true);
+    assert.equal(actionsRow.children[1].props.key.endsWith(":pin"), true);
+    assert.equal(actionsRow.children[2].type, "box");
+    assert.equal(actionsRow.children[2].props.key.endsWith(":action"), true);
     assert.ok(actionSlot.children.includes(button));
     assert.equal(button.props.role, "button");
     assert.equal(button.props.w, 18);
@@ -2723,12 +2997,14 @@ test("pins a session from the hover button, persists it above unread and groups,
     assert.equal(rowLabels(tree)[0], "Cloud unread — cloud · master — cloud");
 
     const { root, row: actionsRow } = actionsRowFor(tree, "Studio pin");
-    assert.equal(actionsRow.children.length, 2);
+    assert.equal(actionsRow.children.length, 3);
     assert.equal(actionsRow.children[0].type, "box");
-    assert.equal(actionsRow.children[0].props.key.endsWith(":pin"), true);
+    assert.equal(actionsRow.children[0].props.key.endsWith(":new-session"), true);
     assert.equal(actionsRow.children[1].type, "box");
-    assert.equal(actionsRow.children[1].props.key.endsWith(":action"), true);
-    const pinButton = actionsRow.children[0];
+    assert.equal(actionsRow.children[1].props.key.endsWith(":pin"), true);
+    assert.equal(actionsRow.children[2].type, "box");
+    assert.equal(actionsRow.children[2].props.key.endsWith(":action"), true);
+    const pinButton = actionsRow.children[1];
     assert.equal(pinButton.props.role, "button");
     assert.equal(pinButton.props.w, 18);
     assert.equal(pinButton.props.h, 18);
@@ -2743,7 +3019,7 @@ test("pins a session from the hover button, persists it above unread and groups,
     assert.equal(pinIcon.props.name, "session-groups:pin");
     assert.equal(pinIcon.props.color, "icon-weak");
     assert.equal(pinIcon.props.size, 12);
-    const deleteButton = actionsRow.children[1].children.find(
+    const deleteButton = actionsRow.children[2].children.find(
         (node) => node.type === "box" && node.props.key.endsWith(":delete")
     );
     assert.ok(deleteButton);
@@ -3012,7 +3288,7 @@ test("renders rich session hover tooltips with metadata and plugin-qualified ico
     const initialActions = initialRow.children[1];
     assert.equal(initialActions.type, "row");
     assert.equal(initialActions.props.key, "session:studio:rich:actions");
-    assert.equal(initialActions.props.w, 38);
+    assert.equal(initialActions.props.w, 58);
     assert.equal(initialActions.props.h, 18);
     assert.equal(initialActions.props.shrink, false);
     const initialTooltip = initialRow.children[2];
@@ -3043,8 +3319,10 @@ test("renders rich session hover tooltips with metadata and plugin-qualified ico
     assert.equal(targetCol.props.shrink, true);
     assert.equal(targetCol.props.minW, 0);
     const targetActions = targetRow.children[1];
-    assert.equal(targetActions.props.w, 38);
+    assert.equal(targetActions.props.w, 58);
     assert.equal(targetActions.props.shrink, false);
+    assert.equal(targetActions.children.length, 3);
+    assert.equal(targetActions.children[0].props.key.endsWith(":new-session"), true);
     assert.equal(targetActions.children[0].props.w, 18);
     assert.equal(targetActions.children[0].props.h, 18);
     assert.equal(targetActions.children[0].props.shrink, undefined);
@@ -3052,6 +3330,10 @@ test("renders rich session hover tooltips with metadata and plugin-qualified ico
     assert.equal(targetActions.children[1].props.w, 18);
     assert.equal(targetActions.children[1].props.h, 18);
     assert.equal(targetActions.children[1].props.shrink, undefined);
+    assert.equal(targetActions.children[1].children[0].props.shrink, undefined);
+    assert.equal(targetActions.children[2].props.w, 18);
+    assert.equal(targetActions.children[2].props.h, 18);
+    assert.equal(targetActions.children[2].props.shrink, undefined);
     const targetRowTitle = findFirst(
         targetCol,
         (node) => node.type === "text" && node.props.key === "session:studio:rich:title"

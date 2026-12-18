@@ -8,6 +8,8 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Pins sessions at the top under **Sessions**, above unread sessions and groups, keeping them pinned when active or routed; pinned sessions show their server badge and stay unread if also unread.
 - Renders unread sessions at the top under **Sessions**, ungrouped like an inbox, with an accent dot and a divider before the first group.
 - Sorts sessions by latest activity first, or oldest first via the header menu.
+- Adds a `+` button to each server group header to start a new session on that server in its most recently active directory (or no directory when none is set). Project groups omit it.
+- Adds a hover `+` button to each session row to start a new session on that session's server in the same folder.
 - Expands and collapses groups; collapsed state is remembered separately for server and project groupings. Collapsing a group resets its paging limit.
 - Shows six sessions per expanded group with a **Show more** row that reveals the next six; group context menus also offer **Show fewer**.
 - Drag group headers up and down to reorder servers or projects; the order is saved and hidden/offline groups are preserved. Dropping `inside` inserts before or after based on drag direction.
@@ -47,10 +49,11 @@ OpenCode will ask you to enable the local plugin on first load. The plugin reque
 ## Interactions
 
 - **Click a session:** open and focus it on its server.
-- **Hover or focus a session:** show the rich session tooltip and reveal the pin button before the trash button (replacing any running spinner while hovered) to pin or unpin the session, and delete the session after confirmation.
+- **Hover or focus a session:** show the rich session tooltip and reveal the `+` button to start a new session in the same folder on that server, followed by the pin button and the trash button (replacing any running spinner while hovered) to pin or unpin the session or delete it after confirmation.
 - **Right-click a session:** pin/unpin, copy directory, copy session ID, or delete the session.
 - **Right-click a group:** expand/collapse, move up/down, show fewer, collapse/expand all, or reset custom order.
 - **Group chevron:** expand or collapse the group from the keyboard or pointer.
+- **Group `+` button:** start a new focused session on that server, scoped to the group's most recently active session directory when available (server groups only).
 - **Header options button:** toggle group by project and latest-first sorting.
 - **Drag group headers:** reorder server or project groups.
 
@@ -102,6 +105,6 @@ init.js            Window half: layout probe, slots, commands, and UI rendering
 model.js           Pure formatting, option parsing, grouping, sorting, reordering, and row model
 state.js           Store normalization and immutable state updates
 loaders.js         Branch queue, project resolver, unread tracker, lifecycle and hot-state wiring
-icons/             Plugin SVG icons (branch, chevrons, folder, vertical menu, pin, server, sessions header, trash, worktree)
+icons/             Plugin SVG icons (branch, chevrons, folder, vertical menu, pin, plus, server, sessions header, trash, worktree)
 test/              Node test suite (pure model unit tests and mocked plugin integration tests)
 ```

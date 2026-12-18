@@ -384,6 +384,18 @@ module.exports = plugin.defineWindow((ctx) => {
                     });
                 }
 
+                function newSessionOnServer(row) {
+                    const spec = { server: row.groupKey, focus: true };
+                    if (row.defaultDirectory) spec.directory = row.defaultDirectory;
+                    Tabs.Open(spec);
+                }
+
+                function newSessionForRow(row) {
+                    const spec = { server: row.serverKey, focus: true };
+                    if (row.session && row.session.directory) spec.directory = row.session.directory;
+                    Tabs.Open(spec);
+                }
+
                 function copyText(text) {
                     if (!text) return;
                     if (System && typeof System.CopyText === "function") System.CopyText(text);
@@ -816,13 +828,41 @@ module.exports = plugin.defineWindow((ctx) => {
                         ui.row(
                             {
                                 key: `${row.key}:actions`,
-                                w: 38,
+                                w: 58,
                                 h: 18,
                                 gap: 2,
                                 align: "center",
                                 shrink: false,
                             },
                             [
+                                ui.box(
+                                    {
+                                        key: `${row.key}:new-session`,
+                                        role: "button",
+                                        w: 18,
+                                        h: 18,
+                                        center: true,
+                                        radius: 4,
+                                        focusable: true,
+                                        hover: "surface-hover",
+                                        press: "surface-press",
+                                        revealOnHover: true,
+                                        label: row.worktree
+                                            ? `New session in ${row.worktree}`
+                                            : `New session on ${row.serverLabel}`,
+                                        help: row.worktree
+                                            ? `New session in ${row.worktree}`
+                                            : `New session on ${row.serverLabel}`,
+                                        onPress: view.Handler(() => newSessionForRow(row)),
+                                    },
+                                    [
+                                        ui.icon(pluginIcon("plus"), {
+                                            key: `${row.key}:new-session-icon`,
+                                            size: 12,
+                                            color: "icon-weak",
+                                        }),
+                                    ]
+                                ),
                                 ui.box(
                                     {
                                         key: `${row.key}:pin`,
@@ -945,6 +985,116 @@ module.exports = plugin.defineWindow((ctx) => {
                     const toggleLabel = row.collapsed
                         ? `Show ${row.label} sessions`
                         : `Hide ${row.label} sessions`;
+                    const headerChildren = [
+                        ui.box(
+                            {
+                                key: `${row.key}:toggle`,
+                                role: "button",
+                                label: toggleLabel,
+                                help: toggleLabel,
+                                w: 20,
+                                h: 20,
+                                center: true,
+                                radius: 4,
+                                focusable: true,
+                                hover: "surface-hover",
+                                press: "surface-press",
+                                onPress: view.Handler(() =>
+                                    stateModule.toggleGroup(
+                                        state,
+                                        row.groupKey,
+                                        row.groupByProject
+                                    )
+                                ),
+                            },
+                            [
+                                ui.icon(
+                                    pluginIcon(
+                                        row.collapsed ? "chevron-right" : "chevron-down"
+                                    ),
+                                    {
+                                        key: `${row.key}:chevron`,
+                                        size: 12,
+                                        color: "icon-weak",
+                                        shrink: true,
+                                    }
+                                ),
+                            ]
+                        ),
+                        ui.text(row.label, {
+                            size: 13,
+                            weight: "medium",
+                            color: "text-weak",
+                            noWrap: true,
+                            truncate: true,
+                            shrink: true,
+                            grow: 1,
+                            minW: 0,
+                        }),
+                    ];
+                    const actionChildren = [];
+                    if (!row.groupByProject) {
+                        actionChildren.push(
+                            ui.box(
+                                {
+                                    key: `${row.key}:new-session`,
+                                    role: "button",
+                                    label: `New session on ${row.label}`,
+                                    help: `New session on ${row.label}`,
+                                    w: 18,
+                                    h: 18,
+                                    center: true,
+                                    pb: 1,
+                                    radius: 4,
+                                    focusable: true,
+                                    hover: "surface-hover",
+                                    press: "surface-press",
+                                    onPress: view.Handler(() => newSessionOnServer(row)),
+                                },
+                                [
+                                    ui.icon(pluginIcon("plus"), {
+                                        key: `${row.key}:new-session-icon`,
+                                        size: 12,
+                                        color: "icon-weak",
+                                    }),
+                                ]
+                            )
+                        );
+                    }
+                    actionChildren.push(
+                        ui.row(
+                            {
+                                key: `${row.key}:count`,
+                                minW: 18,
+                                h: 18,
+                                pt: 2,
+                                pr: 2,
+                                justify: "end",
+                                align: "center",
+                                shrink: false,
+                            },
+                            [
+                                ui.text(String(row.count), {
+                                    size: 11,
+                                    color: "text-faint",
+                                    noWrap: true,
+                                    tabular: true,
+                                    textAlign: "end",
+                                }),
+                            ]
+                        )
+                    );
+                    headerChildren.push(
+                        ui.row(
+                            {
+                                key: `${row.key}:actions`,
+                                gap: 2,
+                                align: "center",
+                                shrink: false,
+                            },
+                            actionChildren
+                        )
+                    );
                     return ui.dropZone(
                         {
                             key: row.key,
@@ -993,60 +1143,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                                     align: "center",
                                                     radius: 4,
                                                 },
-                                                [
-                                                    ui.box(
-                                                        {
-                                                            key: `${row.key}:toggle`,
-                                                            role: "button",
-                                                            label: toggleLabel,
-                                                            help: toggleLabel,
-                                                            w: 20,
-                                                            h: 20,
-                                                            center: true,
-                                                            radius: 4,
-                                                            focusable: true,
-                                                            hover: "surface-hover",
-                                                            press: "surface-press",
-                                                            onPress: view.Handler(() =>
-                                                                stateModule.toggleGroup(
-                                                                    state,
-                                                                    row.groupKey,
-                                                                    row.groupByProject
-                                                                )
-                                                            ),
-                                                        },
-                                                        [
-                                                            ui.icon(
-                                                                pluginIcon(
-                                                                    row.collapsed
-                                                                        ? "chevron-right"
-                                                                        : "chevron-down"
-                                                                ),
-                                                                {
-                                                                    key: `${row.key}:chevron`,
-                                                                    size: 12,
-                                                                    color: "icon-weak",
-                                                                    shrink: true,
-                                                                }
-                                                            ),
-                                                        ]
-                                                    ),
-                                                    ui.text(row.label, {
-                                                        size: 13,
-                                                        weight: "medium",
-                                                        color: "text-weak",
-                                                        noWrap: true,
-                                                        truncate: true,
-                                                        shrink: true,
-                                                        grow: 1,
-                                                        minW: 0,
-                                                    }),
-                                                    ui.text(String(row.count), {
-                                                        size: 11,
-                                                        color: "text-faint",
-                                                        noWrap: true,
-                                                    }),
-                                                ]
+                                                headerChildren
                                             ),
                                         ]
                                     ),

@@ -248,6 +248,21 @@ function compareSessions(latestFirst) {
     };
 }
 
+function defaultGroupDirectory(sessions) {
+    let bestDirectory = "";
+    let bestActivity = -Infinity;
+    for (let i = 0; i < sessions.length; i++) {
+        const session = sessions[i];
+        if (!session || !session.directory) continue;
+        const activity = lastActivity(session);
+        if (activity > bestActivity) {
+            bestActivity = activity;
+            bestDirectory = String(session.directory);
+        }
+    }
+    return bestDirectory;
+}
+
 function sessionRowVersion(row) {
     return [
         row.serverKey,
@@ -454,6 +469,7 @@ function buildRowModel(input) {
         const savedLimit = visibleMap[groupKey];
         const limit = typeof savedLimit === "number" && savedLimit > 0 ? savedLimit : SESSIONS_PER_PAGE;
         const label = group.labelInfo.label || String(groupKey);
+        const defaultDirectory = byProject ? "" : defaultGroupDirectory(group.sessions);
         const groupRow = {
             kind: "group",
             key: `group:${byProject ? "p" : "s"}:${groupKey}`,
@@ -461,6 +477,7 @@ function buildRowModel(input) {
             groupByProject: byProject,
             label,
             count: group.sessions.length,
+            defaultDirectory,
             collapsed,
             canMoveUp: i > 0,
             canMoveDown: i < sortedOrder.length - 1,
@@ -475,6 +492,7 @@ function buildRowModel(input) {
                 i > 0 ? 1 : 0,
                 i < sortedOrder.length - 1 ? 1 : 0,
                 limit,
+                defaultDirectory,
             ].join(":"),
         };
         rows.push(groupRow);
@@ -517,6 +535,7 @@ module.exports = {
     countLabel,
     formatRelativeAge,
     worktreeName,
+    defaultGroupDirectory,
     parseOption,
     parseOptions,
     resolveListHeight,
