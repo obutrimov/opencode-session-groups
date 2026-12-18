@@ -338,6 +338,13 @@ function groupToggle(row) {
     return findFirst(row, (node) => node.props && node.props.role === "button" && typeof node.props.onPress === "function");
 }
 
+function serverBadge(row) {
+    return findFirst(
+        row,
+        (node) => node.props && typeof node.props.key === "string" && node.props.key.endsWith(":server")
+    );
+}
+
 test("manifest and icon assets match the plugin contract", () => {
     const manifest = fs.readFileSync(MANIFEST_PATH, "utf8");
     assert.match(manifest, /^id = "session-groups"$/m);
@@ -398,6 +405,7 @@ test("groups sessions by server, sorts latest first, and excludes subagents", as
 
     const cloudNew = sessionRows(tree).find((row) => row.props.label.includes("Newer cloud"));
     assert.ok(cloudNew.props.selected);
+    assert.equal(serverBadge(cloudNew), undefined);
     const loader = findFirst(cloudNew, (node) => node.type === "loader");
     assert.ok(loader, "running session should render a loader");
     assert.ok(!findFirst(sessionRows(tree).find((row) => row.props.label.includes("Older cloud")), (node) => node.type === "loader"));
@@ -504,6 +512,7 @@ test("menu toggles latest-first sorting and project grouping", async () => {
     assert.equal(labels[1], "Cloud other — other · master — cloud");
     assert.equal(labels[2], "web-mcp-demo, 3 sessions");
     assert.ok(!labels.some((label) => label.startsWith("Cloud web")));
+    assert.ok(serverBadge(sessionRows(tree).find((row) => row.props.label.includes("Cloud other"))));
 
     env.menuPicks.push(Error("menu closed"));
     await findFirst(tree, (node) => node.type === "icon-button").props.onPress();
@@ -757,6 +766,9 @@ test("renders unread sessions ungrouped under Sessions and refreshes on events",
     ]);
     assert.ok(!labels.some((label) => label.startsWith("cloud, 2 sessions")));
     assert.ok(!labels.some((label) => label.startsWith("studio, 3 sessions")));
+    const unreadRow = rowsOf(tree)[0];
+    assert.ok(serverBadge(unreadRow));
+    assert.equal(serverBadge(sessionRows(tree).find((row) => row.props.label.includes("Cloud grouped"))), undefined);
 
     const sessionEvents = (prefix) => env.events.find((event) => event.prefix === prefix);
     const viewedEvent = sessionEvents("session.viewed");

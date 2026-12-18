@@ -381,7 +381,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 names[server.key] = serverName(server, server.key);
             }
 
-            function sessionEntry(session) {
+            function sessionEntry(session, showServer) {
                 const serverKey = session.serverId || "local";
                 const directory = session.directory || "";
                 const branch = directory ? branchRecord(serverKey, directory).branch : "";
@@ -393,6 +393,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     serverLabel: names[serverKey] || String(serverKey),
                     worktree: worktreeName(directory),
                     branch,
+                    showServer,
                 };
             }
 
@@ -461,7 +462,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const visibleMap = byProject ? uiState.visibleProjects : uiState.visibleServers;
             const rows = [];
             for (let i = 0; i < unreadSessions.length; i++) {
-                rows.push(sessionEntry(unreadSessions[i]));
+                rows.push(sessionEntry(unreadSessions[i], true));
             }
             for (let i = 0; i < order.length; i++) {
                 const groupKey = order[i];
@@ -481,7 +482,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     const limit = typeof savedLimit === "number" && savedLimit > 0 ? savedLimit : SESSIONS_PER_PAGE;
                     const visibleCount = Math.min(group.length, limit);
                     for (let j = 0; j < visibleCount; j++) {
-                        rows.push(sessionEntry(group[j]));
+                        rows.push(sessionEntry(group[j], byProject));
                     }
                     if (group.length > visibleCount) {
                         rows.push({
@@ -523,28 +524,30 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (running) {
                     titleChildren.push(ui.loader({ key: `${row.key}:loader`, size: 12, help: "Running" }));
                 }
-                titleChildren.push(
-                    ui.row(
-                        {
-                            key: `${row.key}:server`,
-                            px: 4,
-                            h: 16,
-                            radius: 4,
-                            fill: active ? "surface-2" : "surface-1",
-                            align: "center",
-                            shrink: true,
-                            maxW: 78,
-                        },
-                        [
-                            ui.text(row.serverLabel, {
-                                size: 10,
-                                color: active ? "text-weak" : "text-weaker",
-                                noWrap: true,
-                                truncate: true,
-                            }),
-                        ]
-                    )
-                );
+                if (row.showServer) {
+                    titleChildren.push(
+                        ui.row(
+                            {
+                                key: `${row.key}:server`,
+                                px: 4,
+                                h: 16,
+                                radius: 4,
+                                fill: active ? "surface-2" : "surface-1",
+                                align: "center",
+                                shrink: true,
+                                maxW: 78,
+                            },
+                            [
+                                ui.text(row.serverLabel, {
+                                    size: 10,
+                                    color: active ? "text-weak" : "text-weaker",
+                                    noWrap: true,
+                                    truncate: true,
+                                }),
+                            ]
+                        )
+                    );
+                }
 
                 const metaChildren = [];
                 if (row.worktree) {

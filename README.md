@@ -13,7 +13,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Shows each session's worktree folder and current git branch.
 - Shows a spinner next to running sessions.
 - Highlights the active session and opens/focuses sessions on their own server.
-- Labels every row with its server and shows a count on each group.
+- Shows a server badge on ungrouped inbox rows and project-grouped rows; server-grouped rows omit it.
 - Hides subagent sessions and the built-in sidebar session list while the grouped view is active.
 - Unread state follows each server's idle/viewed timestamps and refreshes on session events. Manual unread marks are desktop-local and not exposed to plugins.
 
