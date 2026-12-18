@@ -81,6 +81,7 @@ test("scopes global and missing project ids by server and directory", () => {
         label: "Pretty Name",
         resolved: true,
         projectId: "p1",
+        directory: "/repo/app",
     });
     const fallback = model.projectGroupInfo("studio", { projectId: "p2", directory: "/repo/app" }, names);
     assert.equal(fallback.key, "p2");

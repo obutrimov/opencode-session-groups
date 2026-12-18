@@ -13,7 +13,8 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Drag group headers up and down to reorder servers or projects; the order is saved and hidden/offline groups are preserved. Dropping `inside` inserts before or after based on drag direction.
 - Shows each session's worktree folder and current git branch, including detached and non-git repositories.
 - Shows a rich hover tooltip to the right of each session row with the title, relative activity age, project, server, worktree, branch, and status.
-- Shows a spinner in the right-side action slot for busy sessions and accessible semantic indicators for `waiting-permission`, `waiting-question`, and `error` statuses.
+- Shows a status indicator in every session row: an animated spinner while working, a check when finished, an accent dot when unread, and warning/info/danger dots for permission, question, and error states. The indicator can be placed on the right (default), on the left, or disabled in Settings; when disabled, the running spinner and unread dot keep their classic places.
+- Session context menus mirror the built-in session actions (pin, rename, copy ID/title/project ID/directory, archive, delete). Project context menus combine project actions (new session, copy project ID/directory, reveal in the file manager) with the plugin's group actions (reorder, collapse, paging, reset order).
 - Deletes sessions from a hover trash button (replacing the running spinner while hovered) or the session context menu after confirmation, hides them optimistically, and reports failures with a toast.
 - Highlights the active session and opens/focuses sessions on their own server.
 - Shows a server badge on ungrouped inbox rows and project-grouped rows; server-grouped rows omit it.
@@ -47,9 +48,10 @@ OpenCode will ask you to enable the local plugin on first load. The plugin reque
 ## Interactions
 
 - **Click a session:** open and focus it on its server.
-- **Hover or focus a session:** show the rich session tooltip and reveal the pin button before the trash button (replacing any running spinner while hovered) to pin or unpin the session, and delete the session after confirmation.
-- **Right-click a session:** pin/unpin, copy directory, copy session ID, or delete the session.
-- **Right-click a group:** expand/collapse, move up/down, show fewer, collapse/expand all, or reset custom order.
+- **Hover or focus a session:** show the rich session tooltip and reveal the pin and trash buttons to pin/unpin or delete the session after confirmation.
+- **Right-click a session:** pin/unpin, rename, copy the session ID/title/project ID/directory, archive, or delete.
+- **Right-click a project group:** start a new session, copy the project ID or directory, reveal the folder, then use the group actions.
+- **Right-click a server group:** expand/collapse, move up/down, show fewer, collapse/expand all, or reset custom order.
 - **Group chevron:** expand or collapse the group from the keyboard or pointer.
 - **Header options button:** toggle group by project and latest-first sorting.
 - **Drag group headers:** reorder server or project groups.
@@ -62,6 +64,12 @@ Registered in the OpenCode command palette:
 - `Session groups: Toggle latest first`
 - `Session groups: Collapse all groups`
 - `Session groups: Expand all groups`
+
+## Settings
+
+Open **Settings → Plugins → Sessions by server** to configure the plugin:
+
+- **Status indicator position**: `Right` (default), `Left`, or `Disabled`. The indicator shows working, finished, unread, permission, question, and error states. When disabled, the running spinner and unread dot keep their classic places.
 
 ## Options
 

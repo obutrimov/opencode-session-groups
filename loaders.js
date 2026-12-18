@@ -215,6 +215,7 @@ function createLoaders(options) {
     // Projects ---------------------------------------------------------------
 
     const projectNames = {};
+    const projectDirectories = {};
     const projectsLoading = {};
     const projectsLoaded = {};
     const projectsNeedsRetry = {};
@@ -228,6 +229,7 @@ function createLoaders(options) {
         projectsLoading[normalizedServer] = true;
         runtime.spawn(async () => {
             let names = null;
+            let directories = null;
             try {
                 const res = await Server.RequestAsync("GET", "/api/project", undefined, {
                     server: normalizedServer,
@@ -235,12 +237,15 @@ function createLoaders(options) {
                 });
                 if (!isStopped() && res && res.ok && Array.isArray(res.json)) {
                     names = {};
+                    directories = {};
                     for (let i = 0; i < res.json.length; i++) {
                         const project = res.json[i];
                         if (!project || !project.id) continue;
+                        const directory = project.canonical || project.directory || "";
                         const named = project.name ? String(project.name) : "";
-                        const dirName = model.worktreeName(project.canonical || project.directory || "");
+                        const dirName = model.worktreeName(directory);
                         names[project.id] = named || dirName || String(project.id);
+                        directories[project.id] = String(directory || "");
                     }
                 }
             } catch (err) {
@@ -249,7 +254,7 @@ function createLoaders(options) {
                 projectsLoading[normalizedServer] = false;
             }
             if (isStopped()) return;
-            if (!names) {
+            if (!names || !directories) {
                 projectsNeedsRetry[normalizedServer] = true;
                 return;
             }
@@ -266,6 +271,10 @@ function createLoaders(options) {
                     projectNames[mapKey] = names[id];
                     changed = true;
                 }
+                if (projectDirectories[mapKey] !== directories[id]) {
+                    projectDirectories[mapKey] = directories[id];
+                    changed = true;
+                }
             }
             const existingKeys = Object.keys(projectNames);
             for (let i = 0; i < existingKeys.length; i++) {
@@ -274,6 +283,7 @@ function createLoaders(options) {
                 const id = mapKey.slice(prefix.length);
                 if (!Object.prototype.hasOwnProperty.call(names, id)) {
                     delete projectNames[mapKey];
+                    delete projectDirectories[mapKey];
                     changed = true;
                 }
             }
@@ -543,6 +553,7 @@ function createLoaders(options) {
         return clonePlain({
             branchCache: branches,
             projectNames,
+            projectDirectories,
             unreadByServer,
         });
     }
@@ -597,6 +608,15 @@ function createLoaders(options) {
                 const separator = key.indexOf("\n");
                 const serverKey = separator === -1 ? "local" : key.slice(0, separator);
                 projectsLoaded[serverKey] = true;
+            }
+        }
+        if (saved.projectDirectories && typeof saved.projectDirectories === "object") {
+            const keys = Object.keys(saved.projectDirectories);
+            for (let i = 0; i < keys.length; i++) {
+                const key = keys[i];
+                const value = saved.projectDirectories[key];
+                if (typeof value !== "string") continue;
+                projectDirectories[key] = value;
             }
         }
         if (saved.unreadByServer && typeof saved.unreadByServer === "object") {
@@ -668,6 +688,7 @@ function createLoaders(options) {
         ensureProjects,
         ensureProjectForMissing,
         getProjectNames: () => projectNames,
+        getProjectDirectories: () => projectDirectories,
         ensureUnread,
         requestUnreadFetch,
         refreshUnread,

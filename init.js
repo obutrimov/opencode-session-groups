@@ -103,6 +103,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const System = getServiceSafe("System");
     const Dialog = getServiceSafe("Dialog");
     const Toast = getServiceSafe("Toast");
+    const Layout = getServiceSafe("Layout");
 
     const taskApi = resolveTask();
     const runtime = createRuntime(taskApi);
@@ -115,6 +116,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const projectsChanged = ctx.CreateSignal();
     const unreadChanged = ctx.CreateSignal();
     const deletionsChanged = ctx.CreateSignal();
+    const archiveChanged = ctx.CreateSignal();
+    const renameChanged = ctx.CreateSignal();
     const hoverChanged = ctx.CreateSignal();
     let hoveredRowKey = "";
 
@@ -162,9 +165,62 @@ module.exports = plugin.defineWindow((ctx) => {
         return JSON.stringify(stateValue());
     }
 
+    if (typeof ctx.AddSetting === "function") {
+        ctx.AddSetting({
+            id: "status-position",
+            title: "Status indicator position",
+            description: "Show session status indicators on the right, on the left, or not at all.",
+            keywords: "status indicator working finished unread position",
+            render: (view) => {
+                const current = stateValue();
+                return ui.select({
+                    key: "session-groups-status-position",
+                    label: "Status indicator position",
+                    value: current.statusSide,
+                    options: [
+                        { value: "right", label: "Right" },
+                        { value: "left", label: "Left" },
+                        { value: "disabled", label: "Disabled" },
+                    ],
+                    onChange: view.Handler((event) => {
+                        if (!event || typeof event.value !== "string") return;
+                        stateModule.setStatusSide(state, event.value);
+                    }),
+                });
+            },
+        });
+    }
+
     const deletedSessions = {};
     const deletingSessions = {};
     const deleteGuards = {};
+    const archivedSessions = {};
+    const archivingSessions = {};
+    const archiveGuards = {};
+    const titleOverrides = {};
+
+    function noteArchivedSession(event, archived) {
+        if (!event || !event.data) return;
+        const sessionId = event.data.sessionID || event.data.id;
+        if (!sessionId) return;
+        const serverKey = event.serverId || "local";
+        const key = `${serverKey}\n${sessionId}`;
+        if (archived) {
+            archivedSessions[key] = true;
+        } else {
+            delete archivedSessions[key];
+        }
+        archiveChanged.Fire();
+    }
+
+    if (Server && typeof Server.OnEvent === "function") {
+        Server.OnEvent("session.archived", { server: "*" }).Connect((event) =>
+            noteArchivedSession(event, true)
+        );
+        Server.OnEvent("session.unarchived", { server: "*" }).Connect((event) =>
+            noteArchivedSession(event, false)
+        );
+    }
 
     function currentGroupKeys(projectMode) {
         const value = stateValue();
@@ -175,7 +231,10 @@ module.exports = plugin.defineWindow((ctx) => {
             uiState: Object.assign({}, value, { groupByProject: projectMode }),
             unreadByServer: loaders.getUnreadByServer(),
             projectNames: loaders.getProjectNames(),
+            projectDirectories: loaders.getProjectDirectories(),
             deletedSessions,
+            archivedSessions,
+            titleOverrides,
             branchFor: () => "",
         });
         return data.order;
@@ -264,6 +323,159 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    function cleanupArchivedSessions(sessionList) {
+        const keys = Object.keys(archivedSessions);
+        if (keys.length === 0) return;
+        const present = {};
+        for (let i = 0; i < sessionList.length; i++) {
+            const session = sessionList[i];
+            if (!session || !session.id) continue;
+            present[`${session.serverId || "local"}\n${session.id}`] = true;
+        }
+        for (let i = 0; i < keys.length; i++) {
+            if (!present[keys[i]]) delete archivedSessions[keys[i]];
+        }
+    }
+
+    function cleanupTitleOverrides(sessionList) {
+        const keys = Object.keys(titleOverrides);
+        if (keys.length === 0) return;
+        const titles = {};
+        for (let i = 0; i < sessionList.length; i++) {
+            const session = sessionList[i];
+            if (!session || !session.id) continue;
+            titles[`${session.serverId || "local"}\n${session.id}`] = session.title || "";
+        }
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            if (!Object.prototype.hasOwnProperty.call(titles, key)) {
+                delete titleOverrides[key];
+            } else if (titles[key] === titleOverrides[key]) {
+                delete titleOverrides[key];
+            }
+        }
+    }
+
+    async function archiveSession(row) {
+        if (!row || !row.session || !row.session.id) return false;
+        const session = row.session;
+        const serverKey = row.serverKey || session.serverId || "local";
+        const sessionId = session.id;
+        const sessionKey = `${serverKey}\n${sessionId}`;
+        if (archiveGuards[sessionKey] || archivingSessions[sessionKey]) return false;
+        archiveGuards[sessionKey] = true;
+        archivingSessions[sessionKey] = true;
+        archivedSessions[sessionKey] = true;
+        archiveChanged.Fire();
+        let ok = false;
+        let detail = "Try again.";
+        try {
+            const res = await Server.RequestAsync(
+                "PATCH",
+                `/api/session/${Server.EncodeUri(sessionId)}`,
+                { archived: true },
+                { server: serverKey, timeout: 10 }
+            );
+            if (res && res.ok) {
+                ok = true;
+            } else if (res && res.status) {
+                detail = `Server returned ${res.status}`;
+            }
+        } catch (err) {
+            detail = err && err.message ? String(err.message) : "Try again.";
+        }
+        delete archivingSessions[sessionKey];
+        delete archiveGuards[sessionKey];
+        if (runtime.isDisposed()) return ok;
+        if (ok) {
+            loaders.removeUnread(serverKey, sessionId);
+            archiveChanged.Fire();
+            return true;
+        }
+        delete archivedSessions[sessionKey];
+        archiveChanged.Fire();
+        if (Toast && typeof Toast.Error === "function") {
+            Toast.Error("Failed to archive session", detail);
+        }
+        return false;
+    }
+
+    async function renameSession(row) {
+        if (!row || !row.session || !row.session.id) return false;
+        if (!Dialog || typeof Dialog.PromptAsync !== "function") return false;
+        let answer;
+        try {
+            answer = await Dialog.PromptAsync({
+                title: "Rename session",
+                initial: row.title,
+                confirmLabel: "Rename",
+                cancelLabel: "Cancel",
+            });
+        } catch (err) {
+            return false;
+        }
+        if (answer === null || answer === undefined) return false;
+        const title = String(answer);
+        if (title.trim() === "" || title === row.title) return false;
+        const serverKey = row.serverKey || row.session.serverId || "local";
+        const sessionId = row.session.id;
+        const sessionKey = `${serverKey}\n${sessionId}`;
+        titleOverrides[sessionKey] = title;
+        renameChanged.Fire();
+        let ok = false;
+        let detail = "Try again.";
+        try {
+            const res = await Server.RequestAsync(
+                "PATCH",
+                `/api/session/${Server.EncodeUri(sessionId)}`,
+                { title },
+                { server: serverKey, timeout: 10 }
+            );
+            if (res && res.ok) {
+                ok = true;
+            } else if (res && res.status) {
+                detail = `Server returned ${res.status}`;
+            }
+        } catch (err) {
+            detail = err && err.message ? String(err.message) : "Try again.";
+        }
+        if (runtime.isDisposed()) return ok;
+        if (!ok) {
+            delete titleOverrides[sessionKey];
+            renameChanged.Fire();
+            if (Toast && typeof Toast.Error === "function") {
+                Toast.Error("Failed to rename session", detail);
+            }
+        }
+        return ok;
+    }
+
+    function openNewSession(directory, serverKey) {
+        if (!directory) return;
+        const targetServer = serverKey || "local";
+        if (Layout && typeof Layout.OpenDraft === "function") {
+            Layout.OpenDraft({ serverKey: targetServer, directory });
+            return;
+        }
+        Tabs.Open({ server: targetServer, directory, focus: true });
+    }
+
+    function revealDirectory(directory) {
+        if (!directory) return;
+        if (System && typeof System.Reveal === "function") {
+            System.Reveal(directory);
+        }
+    }
+
+    function isLocalServer(serverKey) {
+        const list = Servers.List() || [];
+        for (let i = 0; i < list.length; i++) {
+            const server = list[i];
+            if (server && server.key === serverKey) return server.isLocal === true;
+        }
+        return serverKey === "local";
+    }
+
     if (typeof ctx.AddCommand === "function") {
         ctx.AddCommand({
             id: "toggle-group-by-project",
@@ -347,11 +559,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 sessionDigest,
                 `r:${routedKey}:${routed ? routed.version || "" : ""}`,
                 `t:${themeKey}`,
-                `h:${layoutHeight}:${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}:${deletionsChanged.Version()}:${hoverChanged.Version()}`,
+                `h:${layoutHeight}:${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}:${deletionsChanged.Version()}:${archiveChanged.Version()}:${renameChanged.Version()}:${hoverChanged.Version()}`,
             ].join("#");
 
             return view.Memo("session-groups-section", version, () => {
                 cleanupDeletedSessions(sessions);
+                cleanupArchivedSessions(sessions);
+                cleanupTitleOverrides(sessions);
                 const currentState = stateValue();
                 const modelData = model.buildRowModel({
                     sessions,
@@ -360,7 +574,10 @@ module.exports = plugin.defineWindow((ctx) => {
                     uiState: currentState,
                     unreadByServer: loaders.getUnreadByServer(),
                     projectNames: loaders.getProjectNames(),
+                    projectDirectories: loaders.getProjectDirectories(),
                     deletedSessions,
+                    archivedSessions,
+                    titleOverrides,
                     deletingSessions,
                     hoveredRowKey,
                     branchFor: (serverKey, directory) => loaders.branchRecord(serverKey, directory).branch,
@@ -401,31 +618,53 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
 
                 async function handleSessionContextMenu(row, event) {
+                    const copyItems = [
+                        { id: "copy-session-id", title: "Session ID" },
+                        { id: "copy-session-title", title: "Session title" },
+                    ];
+                    if (row.session.projectId) {
+                        copyItems.push({ id: "copy-project-id", title: "Project ID" });
+                    }
+                    if (row.session.directory) {
+                        copyItems.push({ id: "copy-directory", title: "Directory" });
+                    }
                     const items = [
                         {
                             id: "toggle-pin",
                             title: row.pinned ? "Unpin session" : "Pin session",
                         },
+                        {
+                            id: "rename-session",
+                            title: "Rename session",
+                            enabled: Boolean(Dialog && typeof Dialog.PromptAsync === "function"),
+                        },
+                        { id: "copy", title: "Copy", children: copyItems },
+                        { id: "archive-session", title: "Archive session" },
+                        { kind: "separator" },
+                        { id: "delete-session", title: "Delete session", danger: true },
                     ];
-                    if (row.session.directory) {
-                        items.push({ id: "copy-directory", title: "Copy directory" });
-                    }
-                    items.push({ id: "copy-session-id", title: "Copy session ID" });
-                    items.push({ id: "delete-session", title: "Delete session", danger: true });
                     const picked = await openContextMenu(event, "Session actions", items);
                     if (!picked) return;
                     if (picked === "toggle-pin") {
                         stateModule.togglePinSession(state, row.serverKey, row.session.id);
-                    } else if (picked === "copy-directory") {
-                        copyText(row.session.directory);
+                    } else if (picked === "rename-session") {
+                        await renameSession(row);
                     } else if (picked === "copy-session-id") {
                         copyText(row.session.id);
+                    } else if (picked === "copy-session-title") {
+                        copyText(row.title);
+                    } else if (picked === "copy-project-id") {
+                        copyText(row.session.projectId);
+                    } else if (picked === "copy-directory") {
+                        copyText(row.session.directory);
+                    } else if (picked === "archive-session") {
+                        await archiveSession(row);
                     } else if (picked === "delete-session") {
                         await deleteSession(row);
                     }
                 }
 
-                async function handleGroupContextMenu(row, event) {
+                function groupMenuItems(row) {
                     const current = stateValue();
                     const field = row.groupByProject ? "projectOrder" : "serverOrder";
                     const hasCustomOrder =
@@ -449,8 +688,10 @@ module.exports = plugin.defineWindow((ctx) => {
                     if (hasCustomOrder) {
                         items.push({ id: "reset-order", title: "Reset group order" });
                     }
-                    const picked = await openContextMenu(event, "Group actions", items);
-                    if (!picked) return;
+                    return { items, index };
+                }
+
+                async function runGroupMenuAction(row, picked, index) {
                     if (picked === "toggle") {
                         stateModule.toggleGroup(state, row.groupKey, row.groupByProject);
                     } else if (picked === "move-up" && index > 0) {
@@ -617,12 +858,160 @@ module.exports = plugin.defineWindow((ctx) => {
                     );
                 }
 
+                async function handleGroupContextMenu(row, event) {
+                    const group = groupMenuItems(row);
+                    let items = group.items;
+                    let label = "Group actions";
+                    if (row.groupByProject) {
+                        const projectItems = [];
+                        if (row.directory) {
+                            projectItems.push({ id: "new-session", title: "New session" });
+                        }
+                        if (row.projectId) {
+                            projectItems.push({
+                                id: "copy-project-id",
+                                title: "Copy project ID",
+                            });
+                        }
+                        if (row.directory) {
+                            projectItems.push({
+                                id: "copy-directory",
+                                title: "Copy directory",
+                            });
+                            if (
+                                System &&
+                                typeof System.Reveal === "function" &&
+                                isLocalServer(row.serverKey)
+                            ) {
+                                projectItems.push({
+                                    id: "reveal-directory",
+                                    title: "Reveal in file manager",
+                                });
+                            }
+                        }
+                        if (projectItems.length > 0) {
+                            projectItems.push({ kind: "separator" });
+                            items = projectItems.concat(items);
+                            label = "Project actions";
+                        }
+                    }
+                    const picked = await openContextMenu(event, label, items);
+                    if (!picked) return;
+                    if (picked === "new-session") {
+                        openNewSession(row.directory, row.serverKey);
+                        return;
+                    }
+                    if (picked === "copy-project-id") {
+                        copyText(row.projectId);
+                        return;
+                    }
+                    if (picked === "copy-directory") {
+                        copyText(row.directory);
+                        return;
+                    }
+                    if (picked === "reveal-directory") {
+                        revealDirectory(row.directory);
+                        return;
+                    }
+                    await runGroupMenuAction(row, picked, group.index);
+                }
+
+                function sessionStatusNode(row) {
+                    const key = `${row.key}:status-indicator`;
+                    if (row.status.kind === "busy") {
+                        return ui.loader({
+                            key,
+                            size: 14,
+                            label: "Working",
+                            help: "Working",
+                        });
+                    }
+                    if (row.status.kind === "waiting-permission") {
+                        return ui.box({
+                            key,
+                            w: 7,
+                            h: 7,
+                            radius: 3.5,
+                            fill: "status-warning",
+                            shrink: true,
+                            role: "status",
+                            label: "Needs approval",
+                            help: "Needs approval",
+                        });
+                    }
+                    if (row.status.kind === "waiting-question") {
+                        return ui.box({
+                            key,
+                            w: 7,
+                            h: 7,
+                            radius: 3.5,
+                            fill: "status-info",
+                            shrink: true,
+                            role: "status",
+                            label: "Question",
+                            help: "Question",
+                        });
+                    }
+                    if (row.status.kind === "error") {
+                        return ui.box({
+                            key,
+                            w: 7,
+                            h: 7,
+                            radius: 3.5,
+                            fill: "status-danger",
+                            shrink: true,
+                            role: "status",
+                            label: "Failed",
+                            help: "Failed",
+                        });
+                    }
+                    if (row.unread) {
+                        return ui.box({
+                            key,
+                            w: 7,
+                            h: 7,
+                            radius: 3.5,
+                            fill: "accent",
+                            shrink: true,
+                            role: "status",
+                            label: "Unread",
+                            help: "Unread",
+                        });
+                    }
+                    return ui.box(
+                        {
+                            key,
+                            w: 14,
+                            h: 14,
+                            center: true,
+                            shrink: true,
+                            role: "status",
+                            label: "Finished",
+                            help: "Finished",
+                        },
+                        [
+                            ui.icon("circle-check", {
+                                key: `${key}:icon`,
+                                size: 12,
+                                color: "status-success",
+                                shrink: true,
+                            }),
+                        ]
+                    );
+                }
+
                 function sessionRow(row) {
                     const active = row.active;
                     const status = row.status;
                     const deleting = row.deleting === true;
+                    const statusSide = row.statusSide || "right";
+                    const statusEnabled = statusSide !== "disabled";
+                    const statusNode = statusEnabled ? sessionStatusNode(row) : null;
                     const titleChildren = [];
-                    if (row.unread) {
+                    if (statusSide === "left" && statusNode) {
+                        titleChildren.push(statusNode);
+                    }
+                    if (row.unread && !statusEnabled) {
                         titleChildren.push(
                             ui.box({
                                 key: `${row.key}:unread`,
@@ -648,7 +1037,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             minW: 0,
                         })
                     );
-                    if (status.fill) {
+                    if (!statusEnabled && status.fill) {
                         titleChildren.push(
                             ui.box({
                                 key: `${row.key}:status`,
@@ -685,6 +1074,9 @@ module.exports = plugin.defineWindow((ctx) => {
                                 ]
                             )
                         );
+                    }
+                    if (statusSide === "right" && statusNode) {
+                        titleChildren.push(statusNode);
                     }
 
                     const metaChildren = [];
@@ -764,7 +1156,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     if (row.pinned) labelParts.push("pinned");
 
                     const actionChildren = [];
-                    if (status.running && !row.hovered) {
+                    if (status.running && !row.hovered && !statusEnabled) {
                         actionChildren.push(
                             ui.loader({ key: `${row.key}:loader`, size: 12, help: "Running" })
                         );

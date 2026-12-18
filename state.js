@@ -15,7 +15,12 @@ function defaultState() {
         projectOrder: [],
         groupByProject: false,
         latestFirst: true,
+        statusSide: "right",
     };
+}
+
+function normalizeStatusSide(value) {
+    return value === "left" || value === "disabled" ? value : "right";
 }
 
 function copyMap(value) {
@@ -38,6 +43,7 @@ function normalizeState(value) {
         projectOrder: Array.isArray(source.projectOrder) ? source.projectOrder.slice() : [],
         groupByProject: source.groupByProject === true,
         latestFirst: source.latestFirst !== false,
+        statusSide: normalizeStatusSide(source.statusSide),
     };
 }
 
@@ -89,6 +95,12 @@ function toggleGroupByProject(store) {
 function toggleLatestFirst(store) {
     return updateState(store, (value) =>
         Object.assign({}, value, { latestFirst: !value.latestFirst })
+    );
+}
+
+function setStatusSide(store, side) {
+    return updateState(store, (value) =>
+        Object.assign({}, value, { statusSide: normalizeStatusSide(side) })
     );
 }
 
@@ -197,6 +209,7 @@ module.exports = {
     unpinSession,
     toggleGroupByProject,
     toggleLatestFirst,
+    setStatusSide,
     toggleGroup,
     collapseAllGroups,
     expandAllGroups,

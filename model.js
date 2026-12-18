@@ -122,7 +122,7 @@ function isDirectoryProject(session) {
     return !session || !session.projectId || session.projectId === "global";
 }
 
-function projectGroupInfo(serverKey, session, projectNames) {
+function projectGroupInfo(serverKey, session, projectNames, projectDirectories) {
     if (isDirectoryProject(session)) {
         const directory = (session && session.directory) || "";
         return {
@@ -130,18 +130,22 @@ function projectGroupInfo(serverKey, session, projectNames) {
             label: worktreeName(directory) || "No project",
             resolved: false,
             projectId: null,
+            directory,
         };
     }
     const projectId = session.projectId;
     const key = projectId;
     const mapKey = `${serverKey}\n${projectId}`;
     const resolved = projectNames && projectNames[mapKey];
+    const directory =
+        (projectDirectories && projectDirectories[mapKey]) || (session && session.directory) || "";
     if (resolved) {
         return {
             key,
             label: String(resolved),
             resolved: true,
             projectId,
+            directory,
         };
     }
     return {
@@ -149,6 +153,7 @@ function projectGroupInfo(serverKey, session, projectNames) {
         label: worktreeName(session.directory) || String(projectId),
         resolved: false,
         projectId,
+        directory,
     };
 }
 
@@ -271,6 +276,7 @@ function sessionRowVersion(row) {
         row.deleting ? 1 : 0,
         row.hovered ? 1 : 0,
         row.status.kind,
+        row.statusSide,
     ].join(":");
 }
 
@@ -281,12 +287,19 @@ function buildRowModel(input) {
     const uiState = input.uiState || {};
     const unreadByServer = input.unreadByServer || {};
     const projectNames = input.projectNames || {};
+    const projectDirectories = input.projectDirectories || {};
     const deletedSessions = input.deletedSessions || {};
+    const archivedSessions = input.archivedSessions || {};
+    const titleOverrides = input.titleOverrides || {};
     const deletingSessions = input.deletingSessions || {};
     const hoveredRowKey = typeof input.hoveredRowKey === "string" ? input.hoveredRowKey : "";
     const branchFor = typeof input.branchFor === "function" ? input.branchFor : () => "";
 
     const byProject = uiState.groupByProject === true;
+    const statusSide =
+        uiState.statusSide === "left" || uiState.statusSide === "disabled"
+            ? uiState.statusSide
+            : "right";
     const names = {};
     for (let i = 0; i < servers.length; i++) {
         const server = servers[i];
@@ -310,6 +323,7 @@ function buildRowModel(input) {
         const serverKey = session.serverId || "local";
         const sessionKey = `${serverKey}\n${session.id}`;
         if (deletedSessions[sessionKey] === true) continue;
+        if (archivedSessions[sessionKey] === true) continue;
         ensureUnread.set(serverKey, true);
         const routedHere = routed && (routed.serverId || "local") === serverKey && routed.id === session.id;
         const unreadMap = unreadByServer[serverKey];
@@ -326,7 +340,7 @@ function buildRowModel(input) {
         let key;
         let labelInfo;
         if (byProject) {
-            labelInfo = projectGroupInfo(serverKey, session, projectNames);
+            labelInfo = projectGroupInfo(serverKey, session, projectNames, projectDirectories);
             key = labelInfo.key;
             if (labelInfo.projectId && !labelInfo.resolved) {
                 missingProjects.set(`${serverKey}\n${labelInfo.projectId}`, {
@@ -347,6 +361,9 @@ function buildRowModel(input) {
             group = {
                 sessions: [],
                 labelInfo: { label: labelInfo.label, resolved: labelInfo.resolved },
+                serverKey,
+                projectId: labelInfo.projectId || null,
+                directory: labelInfo.directory || session.directory || "",
             };
             groups.set(key, group);
             order.push(key);
@@ -399,7 +416,8 @@ function buildRowModel(input) {
         const serverKey = session.serverId || "local";
         const directory = session.directory || "";
         const branch = directory ? String(branchFor(serverKey, directory) || "") : "";
-        const title = sessionTitle(session);
+        const title =
+            titleOverrides[`${serverKey}\n${session.id}`] || sessionTitle(session);
         const status = sessionStatusInfo(session);
         const active = routedKey !== "" && routedKey === `${serverKey}\n${session.id}`;
         const deleting = deletingSessions[`${serverKey}\n${session.id}`] === true;
@@ -428,6 +446,7 @@ function buildRowModel(input) {
             active,
             deleting,
             hovered,
+            statusSide,
         };
         row.version = sessionRowVersion(row);
         return row;
@@ -454,6 +473,10 @@ function buildRowModel(input) {
         const savedLimit = visibleMap[groupKey];
         const limit = typeof savedLimit === "number" && savedLimit > 0 ? savedLimit : SESSIONS_PER_PAGE;
         const label = group.labelInfo.label || String(groupKey);
+        const projectDirectory =
+            byProject && group.projectId
+                ? projectDirectories[`${group.serverKey}\n${group.projectId}`]
+                : "";
         const groupRow = {
             kind: "group",
             key: `group:${byProject ? "p" : "s"}:${groupKey}`,
@@ -466,6 +489,9 @@ function buildRowModel(input) {
             canMoveDown: i < sortedOrder.length - 1,
             canShowFewer: limit > SESSIONS_PER_PAGE,
             limit,
+            serverKey: group.serverKey || "local",
+            projectId: group.projectId || null,
+            directory: projectDirectory || group.directory || "",
             version: [
                 groupKey,
                 byProject ? "p" : "s",
@@ -475,6 +501,9 @@ function buildRowModel(input) {
                 i > 0 ? 1 : 0,
                 i < sortedOrder.length - 1 ? 1 : 0,
                 limit,
+                group.serverKey || "local",
+                group.projectId || "",
+                projectDirectory || group.directory || "",
             ].join(":"),
         };
         rows.push(groupRow);

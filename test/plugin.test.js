@@ -64,6 +64,8 @@ function createUi() {
         icon: (name, props) => makeNode("icon", Object.assign({}, props, { name })),
         iconButton: (props) => makeNode("icon-button", props),
         loader: (props) => makeNode("loader", props),
+        switch: (props) => makeNode("switch", props),
+        select: (props) => makeNode("select", props),
         dragItem: (props, children) => makeNode("drag-item", props, children),
         dropZone: (props, children) => makeNode("drop-zone", props, children),
         virtualList: (props) => makeNode("virtual-list", props),
@@ -171,12 +173,18 @@ function loadPlugin(config = {}) {
         events: [],
         opened: [],
         copied: [],
+        revealed: [],
+        drafts: [],
         commands: {},
+        settings: {},
         menuCalls: [],
         menuPicks: config.menuPicks || [],
         dialogCalls: [],
         dialogPicks: config.dialogPicks || [],
         dialogDefault: config.dialogDefault === undefined ? true : config.dialogDefault,
+        promptCalls: [],
+        promptPicks: config.promptPicks || [],
+        promptDefault: config.promptDefault === undefined ? null : config.promptDefault,
         toastErrors: [],
         requests: [],
         taskErrors: [],
@@ -239,6 +247,12 @@ function loadPlugin(config = {}) {
     const Tabs = {
         Open(spec) {
             env.opened.push(spec);
+        },
+    };
+
+    const Layout = {
+        OpenDraft(spec) {
+            env.drafts.push(spec);
         },
     };
 
@@ -305,6 +319,9 @@ function loadPlugin(config = {}) {
         Now() {
             return typeof config.now === "number" ? config.now : Date.now();
         },
+        Reveal(path) {
+            env.revealed.push(path);
+        },
     };
 
     const Dialog = {
@@ -314,6 +331,13 @@ function loadPlugin(config = {}) {
                 env.dialogPicks.length > 0 ? env.dialogPicks.shift() : env.dialogDefault;
             if (pick instanceof Error) return Promise.reject(pick);
             return Promise.resolve(pick);
+        },
+        PromptAsync(spec) {
+            env.promptCalls.push(spec);
+            const pick =
+                env.promptPicks.length > 0 ? env.promptPicks.shift() : env.promptDefault;
+            if (pick instanceof Error) return Promise.reject(pick);
+            return Promise.resolve(pick === undefined ? null : pick);
         },
     };
 
@@ -335,6 +359,7 @@ function loadPlugin(config = {}) {
     };
     if (!config.noDialog) services.Dialog = Dialog;
     if (!config.noToast) services.Toast = Toast;
+    if (!config.noLayout) services.Layout = Layout;
 
     const ctx = {
         id: "session-groups",
@@ -361,6 +386,15 @@ function loadPlugin(config = {}) {
             return {
                 Withdraw() {
                     delete env.commands[spec.id];
+                },
+                Refresh() {},
+            };
+        },
+        AddSetting(spec) {
+            env.settings[spec.id] = spec;
+            return {
+                Withdraw() {
+                    delete env.settings[spec.id];
                 },
                 Refresh() {},
             };
@@ -419,6 +453,11 @@ function loadPlugin(config = {}) {
         assert.ok(slot, "window.right layout probe should be registered");
         slot.render(createView(env), { height });
         await flush(4);
+    };
+    env.renderSetting = (id) => {
+        const setting = env.settings[id];
+        assert.ok(setting, `setting ${id} should be registered`);
+        return setting.render(createView(env));
     };
     return env;
 }
@@ -639,7 +678,8 @@ test("groups sessions by server, sorts latest first, and excludes subagents", as
     assert.equal(serverBadge(cloudNew), undefined);
     const loader = findFirst(cloudNewRoot, (node) => node.type === "loader");
     assert.ok(loader, "running session should render a loader");
-    assert.equal(findFirst(cloudNew, (node) => node.type === "loader"), undefined);
+    assert.equal(loader.props.key, "session:cloud:cloud-new:status-indicator");
+    assert.ok(findFirst(cloudNew, (node) => node.type === "loader"));
     assert.ok(!findFirst(sessionRowRoot(tree, "Older cloud"), (node) => node.type === "loader"));
 
     cloudNew.props.onPress();
@@ -1780,20 +1820,22 @@ test("renders accessible indicators for every session status", async () => {
     const permissionStatus = findFirst(permissionRow, (node) => node.props && node.props.role === "status");
     assert.ok(permissionStatus);
     assert.equal(permissionStatus.props.fill, "status-warning");
-    assert.equal(permissionStatus.props.label, "waiting for permission");
-    assert.equal(permissionStatus.props.shrink, undefined);
+    assert.equal(permissionStatus.props.label, "Needs approval");
+    assert.ok(permissionStatus.props.key.endsWith(":status-indicator"));
 
     const questionRow = rows.find((row) => row.props.label.startsWith("Needs answer"));
     assert.ok(questionRow);
     assert.match(questionRow.props.label, /waiting for question/);
     const questionStatus = findFirst(questionRow, (node) => node.props && node.props.role === "status");
     assert.equal(questionStatus.props.fill, "status-info");
+    assert.equal(questionStatus.props.label, "Question");
 
     const errorRow = rows.find((row) => row.props.label.startsWith("Failed run"));
     assert.ok(errorRow);
     assert.match(errorRow.props.label, /error/);
     const errorStatus = findFirst(errorRow, (node) => node.props && node.props.role === "status");
     assert.equal(errorStatus.props.fill, "status-danger");
+    assert.equal(errorStatus.props.label, "Failed");
 
     const busyRoot = sessionRowRoot(tree, "Working");
     const busyRow = rows.find((row) => row.props.label.startsWith("Working"));
@@ -1820,12 +1862,15 @@ test("shows an unread accent dot and a divider between the inbox and groups", as
     assert.equal(rows[0].type, "frame");
     const dot = findFirst(
         rows[0],
-        (node) => node.type === "box" && typeof node.props.key === "string" && node.props.key.endsWith(":unread")
+        (node) =>
+            node.type === "box" &&
+            typeof node.props.key === "string" &&
+            node.props.key.endsWith(":status-indicator")
     );
     assert.ok(dot);
     assert.equal(dot.props.fill, "accent");
     assert.equal(dot.props.label, "Unread");
-    assert.equal(dot.props.shrink, undefined);
+    assert.equal(dot.props.shrink, true);
     assert.equal(rows[1].type, "divider");
     assert.ok(rows[1].props.key === "session-groups-top-divider");
     assert.equal(rows[2].type, "drop-zone");
@@ -1833,7 +1878,11 @@ test("shows an unread accent dot and a divider between the inbox and groups", as
     assert.equal(
         findFirst(
             groupedRoot,
-            (node) => node.type === "box" && typeof node.props.key === "string" && node.props.key.endsWith(":unread")
+            (node) =>
+                node.type === "box" &&
+                typeof node.props.key === "string" &&
+                node.props.key.endsWith(":status-indicator") &&
+                node.props.fill === "accent"
         ),
         undefined
     );
@@ -1997,7 +2046,18 @@ test("opens session context menus with pin, directory, and id actions", async ()
     assert.equal(env.menuCalls[0].label, "Session actions");
     assert.deepEqual(
         env.menuCalls[0].items.map((item) => item.id),
-        ["toggle-pin", "copy-directory", "copy-session-id", "delete-session"]
+        [
+            "toggle-pin",
+            "rename-session",
+            "copy",
+            "archive-session",
+            undefined,
+            "delete-session",
+        ]
+    );
+    assert.deepEqual(
+        env.menuCalls[0].items.find((item) => item.id === "copy").children.map((item) => item.id),
+        ["copy-session-id", "copy-session-title", "copy-project-id", "copy-directory"]
     );
     assert.deepEqual(env.opened, []);
 
@@ -2015,7 +2075,18 @@ test("opens session context menus with pin, directory, and id actions", async ()
     const lastMenu = env.menuCalls[env.menuCalls.length - 1];
     assert.deepEqual(
         lastMenu.items.map((item) => item.id),
-        ["toggle-pin", "copy-session-id", "delete-session"]
+        [
+            "toggle-pin",
+            "rename-session",
+            "copy",
+            "archive-session",
+            undefined,
+            "delete-session",
+        ]
+    );
+    assert.deepEqual(
+        lastMenu.items.find((item) => item.id === "copy").children.map((item) => item.id),
+        ["copy-session-id", "copy-session-title", "copy-project-id"]
     );
     assert.deepEqual(env.taskErrors, []);
 });
@@ -2598,7 +2669,7 @@ test("renders running spinner in the delete slot and replaces it with delete on 
         makeSession({ id: "run", serverId: "studio", title: "Running job", busy: true, status: "busy", updated: 20 }),
         makeSession({ id: "idle", serverId: "studio", title: "Idle job", updated: 10 }),
     ];
-    const env = loadPlugin({ sessions });
+    const env = loadPlugin({ sessions, initialState: { statusSide: "disabled" } });
     await env.renderLayoutProbe();
     await flush(10);
     let tree = env.renderSidebar();
@@ -3298,7 +3369,7 @@ test("omits duplicate plain-text help on inner session buttons while keeping lab
     );
     assert.equal(del.props.help, "Delete session");
     const status = findFirst(root, (node) => node.props && node.props.role === "status");
-    assert.equal(status.props.help, "error");
+    assert.equal(status.props.help, "Failed");
     assert.deepEqual(env.taskErrors, []);
 });
 
@@ -3398,5 +3469,201 @@ test("hovering a session row in server-grouped mode lazily resolves its canonica
     );
     assert.equal(unhoveredTip.props.open, false);
     assert.equal(projectCalls(), 1);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+function statusIndicator(row) {
+    return findFirst(
+        row,
+        (node) =>
+            node.props &&
+            typeof node.props.key === "string" &&
+            node.props.key.endsWith(":status-indicator")
+    );
+}
+
+function titleLine(row) {
+    return findFirst(
+        row,
+        (node) =>
+            node.type === "row" &&
+            node.props &&
+            typeof node.props.key === "string" &&
+            node.props.key.endsWith(":line1")
+    );
+}
+
+test("status indicators can be placed on the right, left, or disabled", async () => {
+    const sessions = [
+        makeSession({ id: "idle", serverId: "studio", title: "Finished job", updated: 30 }),
+        makeSession({ id: "busy", serverId: "studio", title: "Busy job", busy: true, status: "busy", updated: 20 }),
+        makeSession({ id: "unread", serverId: "studio", title: "Unread job", updated: 10 }),
+    ];
+    const env = loadPlugin({
+        sessions,
+        unreadSessions: { studio: [{ id: "unread", time: { idle: 50, viewed: 10 } }] },
+    });
+    await env.renderLayoutProbe();
+    env.renderSidebar();
+    await flush(30);
+    let tree = env.renderSidebar();
+
+    const finished = statusIndicator(sessionRowRoot(tree, "Finished job"));
+    assert.ok(finished);
+    assert.equal(finished.props.label, "Finished");
+    assert.equal(
+        titleLine(sessionRowRoot(tree, "Finished job")).children.slice(-1)[0].props.key,
+        finished.props.key
+    );
+
+    const busy = statusIndicator(sessionRowRoot(tree, "Busy job"));
+    assert.ok(busy);
+    assert.equal(busy.type, "loader");
+    assert.equal(busy.props.label, "Working");
+
+    const unread = statusIndicator(sessionRowRoot(tree, "Unread job"));
+    assert.ok(unread);
+    assert.equal(unread.props.label, "Unread");
+    assert.equal(unread.props.fill, "accent");
+
+    const setting = env.renderSetting("status-position");
+    assert.equal(setting.type, "select");
+    assert.equal(setting.props.value, "right");
+    assert.deepEqual(
+        setting.props.options.map((option) => option.value),
+        ["right", "left", "disabled"]
+    );
+    setting.props.onChange({ value: "left" });
+    assert.equal(env.storeValue.statusSide, "left");
+    tree = env.renderSidebar();
+    const leftLine = titleLine(sessionRowRoot(tree, "Finished job"));
+    assert.equal(leftLine.children[0].props.label, "Finished");
+
+    setting.props.onChange({ value: "disabled" });
+    assert.equal(env.storeValue.statusSide, "disabled");
+    tree = env.renderSidebar();
+    assert.equal(statusIndicator(sessionRowRoot(tree, "Finished job")), undefined);
+    assert.equal(statusIndicator(sessionRowRoot(tree, "Busy job")), undefined);
+    const unreadLegacy = findFirst(
+        sessionRowRoot(tree, "Unread job"),
+        (node) => node.props && typeof node.props.key === "string" && node.props.key.endsWith(":unread")
+    );
+    assert.ok(unreadLegacy);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("project context menus combine project actions with group actions", async () => {
+    const sessions = [
+        makeSession({
+            id: "one",
+            serverId: "studio",
+            directory: "/repo/app",
+            title: "One",
+            projectId: "p-app",
+        }),
+    ];
+    const env = loadPlugin({
+        sessions,
+        servers: [{ key: "studio", name: "studio", state: "ready", isLocal: true }],
+        projects: { studio: [{ id: "p-app", canonical: "/repo/app" }] },
+        initialState: { groupByProject: true, latestFirst: true },
+    });
+    await env.renderLayoutProbe();
+    env.renderSidebar();
+    await flush(20);
+    let tree = env.renderSidebar();
+    const zone = groupZoneByLabel(tree, "app, 1 session");
+    const frame = frameOfRow(zone);
+    assert.ok(frame);
+
+    env.menuPicks.push("copy-project-id");
+    await frame.props.onContextMenu({ x: 3, y: 4 });
+    assert.equal(env.menuCalls[0].label, "Project actions");
+    assert.deepEqual(
+        env.menuCalls[0].items.map((item) => item.id),
+        [
+            "new-session",
+            "copy-project-id",
+            "copy-directory",
+            "reveal-directory",
+            undefined,
+            "toggle",
+            "collapse-all",
+            "expand-all",
+        ]
+    );
+    assert.deepEqual(env.copied, ["p-app"]);
+
+    env.menuPicks.push("copy-directory");
+    await frame.props.onContextMenu({ x: 3, y: 4 });
+    assert.deepEqual(env.copied, ["p-app", "/repo/app"]);
+
+    env.menuPicks.push("reveal-directory");
+    await frame.props.onContextMenu({ x: 3, y: 4 });
+    assert.deepEqual(env.revealed, ["/repo/app"]);
+
+    env.menuPicks.push("new-session");
+    await frame.props.onContextMenu({ x: 3, y: 4 });
+    assert.deepEqual(env.drafts, [{ serverKey: "studio", directory: "/repo/app" }]);
+
+    env.menuPicks.push("toggle");
+    await frame.props.onContextMenu({ x: 3, y: 4 });
+    assert.equal(env.storeValue.collapsedProjects["p-app"], true);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("session context menu renames and archives through the server", async () => {
+    const calls = [];
+    const env = loadPlugin({
+        sessions: [
+            makeSession({ id: "one", serverId: "studio", title: "One", updated: 20 }),
+            makeSession({ id: "two", serverId: "studio", title: "Two", updated: 10 }),
+        ],
+        promptPicks: ["Renamed"],
+        requestAsync(method, requestPath, body, options) {
+            calls.push({ method, path: requestPath, body, options });
+            if (method === "PATCH") return { ok: true, status: 204 };
+            if (requestPath.startsWith("/api/session")) {
+                return { ok: true, status: 200, json: { data: [] } };
+            }
+            if (requestPath === "/api/project") return { ok: true, status: 200, json: [] };
+            if (requestPath === "/api/vcs") {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: { data: { provider: "git", branch: { current: "main" } } },
+                };
+            }
+            return { ok: false, status: 404 };
+        },
+    });
+    await env.renderLayoutProbe();
+    await flush(10);
+    let tree = env.renderSidebar();
+    let frame = frameOfRow(sessionRowRoot(tree, "One"));
+
+    env.menuPicks.push("rename-session");
+    await frame.props.onContextMenu({ x: 1, y: 1 });
+    assert.equal(env.promptCalls[0].title, "Rename session");
+    assert.equal(env.promptCalls[0].initial, "One");
+    const rename = calls.find((call) => call.method === "PATCH" && call.body && call.body.title);
+    assert.ok(rename);
+    assert.equal(rename.path, "/api/session/one");
+    assert.deepEqual(rename.body, { title: "Renamed" });
+    tree = env.renderSidebar();
+    assert.ok(rowLabels(tree).some((label) => label.startsWith("Renamed")));
+
+    frame = frameOfRow(sessionRowRoot(tree, "Renamed"));
+    env.menuPicks.push("archive-session");
+    await frame.props.onContextMenu({ x: 1, y: 1 });
+    const archive = calls.find(
+        (call) => call.method === "PATCH" && call.body && call.body.archived === true
+    );
+    assert.ok(archive);
+    assert.equal(archive.path, "/api/session/one");
+    assert.deepEqual(archive.body, { archived: true });
+    tree = env.renderSidebar();
+    assert.ok(!rowLabels(tree).some((label) => label.startsWith("Renamed")));
+    assert.ok(rowLabels(tree).some((label) => label.startsWith("Two")));
     assert.deepEqual(env.taskErrors, []);
 });
