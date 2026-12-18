@@ -1,41 +1,88 @@
-// Sessions by server: a custom sidebar section with sessions grouped under their server.
-// Every group expands and collapses, sessions inside a group are ordered by last activity,
-// and every row carries its worktree, branch, server name and a loader while it is running.
+"use strict";
+
+// Sessions by server: a custom sidebar section with sessions grouped under their server
+// or project, plus an ungrouped unread inbox at the top. Every group expands and collapses,
+// sessions are ordered by activity, and rows show worktree, branch, status, and hover delete.
 // Clicking a row opens the session on that server.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
+const model = require("./model");
+const stateModule = require("./state");
+const { createLoaders } = require("./loaders");
 
-// Window-right height is the window content height; the sidebar chrome above the list
-// (header, actions, tabs gap, padding) takes the rest. Tuned for the Tabs side layout.
-const LIST_HEIGHT_OFFSET = 237;
-const MIN_LIST_HEIGHT = 120;
-const SESSIONS_PER_PAGE = 6;
-
-function serverName(server, key) {
-    if (server && server.name) return server.name;
-    if (server && server.label) return server.label;
-    if (!key || key === "local") return "local";
-    return String(key).replace(/^https?:\/\//, "");
+function resolveTask() {
+    return typeof task !== "undefined" ? task : globalThis.task;
 }
 
-function sessionTitle(session) {
-    return session.title && session.title.length > 0 ? session.title : "Untitled session";
-}
+function createRuntime(task) {
+    let disposed = false;
+    const handles = new Set();
 
-function lastActivity(session) {
-    return session.updated || session.usageCreated || session.created || 0;
-}
-
-function countLabel(count) {
-    return `${count} ${count === 1 ? "session" : "sessions"}`;
-}
-
-function worktreeName(directory) {
-    if (!directory) return "";
-    const trimmed = String(directory).replace(/[\\/]+$/, "");
-    const parts = trimmed.split(/[\\/]/);
-    return parts[parts.length - 1] || trimmed;
+    return {
+        isDisposed() {
+            return disposed;
+        },
+        spawn(fn) {
+            if (disposed) return null;
+            let settled = false;
+            let handle = null;
+            handle = task.spawn(async () => {
+                try {
+                    return await fn();
+                } finally {
+                    settled = true;
+                    if (handle) handles.delete(handle);
+                }
+            });
+            if (!settled && handle) handles.add(handle);
+            return handle;
+        },
+        delay(seconds, fn) {
+            if (disposed) return null;
+            let done = false;
+            let handle = null;
+            handle = task.delay(seconds, async () => {
+                done = true;
+                if (handle) handles.delete(handle);
+                if (disposed) return;
+                await fn();
+            });
+            if (!done && handle) handles.add(handle);
+            return handle;
+        },
+        defer(fn) {
+            if (disposed) return null;
+            let done = false;
+            let handle = null;
+            handle = task.defer(async () => {
+                done = true;
+                if (handle) handles.delete(handle);
+                if (disposed) return;
+                await fn();
+            });
+            if (!done && handle) handles.add(handle);
+            return handle;
+        },
+        cancelAll() {
+            const active = Array.from(handles);
+            handles.clear();
+            for (let i = 0; i < active.length; i++) {
+                const handle = active[i];
+                try {
+                    if (task && typeof task.cancel === "function") task.cancel(handle);
+                    else if (handle && typeof handle.cancel === "function") handle.cancel();
+                } catch (err) {
+                    // The host may already have released the handle.
+                }
+            }
+        },
+        dispose() {
+            if (disposed) return;
+            disposed = true;
+            this.cancelAll();
+        },
+    };
 }
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -46,720 +93,788 @@ module.exports = plugin.defineWindow((ctx) => {
     const Theme = ctx.GetService("Theme");
     const Server = ctx.GetService("Server");
     const Menu = ctx.GetService("Menu");
+    function getServiceSafe(name) {
+        try {
+            return ctx.GetService(name) || null;
+        } catch (err) {
+            return null;
+        }
+    }
+    const System = getServiceSafe("System");
+    const Dialog = getServiceSafe("Dialog");
+    const Toast = getServiceSafe("Toast");
 
+    const taskApi = resolveTask();
+    const runtime = createRuntime(taskApi);
     const layoutChanged = ctx.CreateSignal();
+    const branchesChanged = ctx.CreateSignal();
+    const projectsChanged = ctx.CreateSignal();
+    const unreadChanged = ctx.CreateSignal();
+    const deletionsChanged = ctx.CreateSignal();
+    const hoverChanged = ctx.CreateSignal();
+    let hoveredRowKey = "";
+
+    const loaders = createLoaders({
+        ctx,
+        Server,
+        Servers,
+        task: taskApi,
+        runtime,
+        branchesChanged,
+        projectsChanged,
+        unreadChanged,
+    });
+    loaders.wire();
+
     let rightHeight = 0;
     ctx.AddSlot({
         id: "layout-probe",
         at: "window.right",
         render: (view, props) => {
+            if (runtime.isDisposed()) return null;
             const h = typeof props.height === "number" ? Math.round(props.height) : 0;
             if (h > 0 && h !== rightHeight) {
                 rightHeight = h;
-                task.defer(() => layoutChanged.Fire());
+                runtime.defer(() => {
+                    if (!runtime.isDisposed()) layoutChanged.Fire();
+                });
             }
             return null;
         },
     });
 
-    const branchesChanged = ctx.CreateSignal();
-    const branchCache = {};
-    const branchQueue = [];
-    let branchActive = 0;
-    let branchFireScheduled = false;
-    const MAX_BRANCH_FETCHES = 4;
+    const parsedOptions = model.parseOptions(ctx.options);
 
-    function scheduleBranchFire() {
-        if (branchFireScheduled) return;
-        branchFireScheduled = true;
-        task.delay(0.1, () => {
-            branchFireScheduled = false;
-            branchesChanged.Fire();
-        });
-    }
-
-    function pumpBranchQueue() {
-        while (branchActive < MAX_BRANCH_FETCHES && branchQueue.length > 0) {
-            const job = branchQueue.shift();
-            branchActive += 1;
-            task.spawn(async () => {
-                let branch = "";
-                try {
-                    for (let attempt = 0; attempt < 6 && branch === ""; attempt++) {
-                        if (attempt > 0) await task.wait(0.4 * Math.pow(2, attempt - 1));
-                        try {
-                            const res = await Server.RequestAsync("GET", "/api/vcs", undefined, {
-                                server: job.serverKey,
-                                directory: job.directory,
-                                timeout: 10,
-                            });
-                            if (!res || !res.ok) {
-                                if (res && res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) break;
-                                continue;
-                            }
-                            const data = res.json && res.json.data;
-                            const current = data && data.branch && data.branch.current;
-                            if (current) {
-                                branch = String(current);
-                            } else if (data && data.provider) {
-                                branch = "detached";
-                            }
-                        } catch (err) {
-                            continue;
-                        }
-                    }
-                } finally {
-                    job.record.branch = branch;
-                    branchActive -= 1;
-                    pumpBranchQueue();
-                    if (branch !== "") scheduleBranchFire();
-                }
-            });
-        }
-    }
-
-    function branchRecord(serverKey, directory) {
-        const key = `${serverKey}\n${directory}`;
-        const existing = branchCache[key];
-        if (existing) return existing;
-        const record = { branch: "" };
-        branchCache[key] = record;
-        branchQueue.push({ serverKey: serverKey || "local", directory, record });
-        pumpBranchQueue();
-        return record;
-    }
-
-    Server.OnEvent("vcs.branch.updated", { server: "*" }).Connect((event) => {
-        if (!event || !event.serverId || !event.directory || !event.data) return;
-        const key = `${event.serverId}\n${event.directory}`;
-        const record = branchCache[key];
-        const next = event.data.branch ? String(event.data.branch) : "";
-        if (record && next && record.branch !== next) {
-            record.branch = next;
-            scheduleBranchFire();
-        }
-    });
-
-    const projectsChanged = ctx.CreateSignal();
-    const projectNames = {};
-    const projectsLoading = {};
-
-    function ensureProjects(serverKey) {
-        if (projectsLoading[serverKey]) return;
-        projectsLoading[serverKey] = true;
-        task.spawn(async () => {
-            try {
-                const res = await Server.RequestAsync("GET", "/api/project", undefined, {
-                    server: serverKey,
-                    timeout: 10,
-                });
-                if (res && res.ok && Array.isArray(res.json)) {
-                    for (let i = 0; i < res.json.length; i++) {
-                        const project = res.json[i];
-                        if (project && project.id) {
-                            const name = worktreeName(project.canonical || project.directory || "");
-                            projectNames[`${serverKey}\n${project.id}`] = name || String(project.id);
-                        }
-                    }
-                }
-            } catch (err) {
-                // Fall back to the session directory name when projects can't be listed.
-            }
-            projectsChanged.Fire();
-        });
-    }
-
-    function projectLabel(serverKey, session) {
-        const id = session.projectId;
-        if (!id) return worktreeName(session.directory) || "No project";
-        const key = `${serverKey}\n${id}`;
-        if (!projectNames[key]) ensureProjects(serverKey);
-        return projectNames[key] || worktreeName(session.directory) || String(id);
-    }
-
-    const unreadChanged = ctx.CreateSignal();
-    const unreadByServer = {};
-    const unreadLoaded = {};
-    const unreadLoading = {};
-    const unreadRefresh = {};
-
-    async function fetchUnread(serverKey) {
-        if (unreadLoading[serverKey]) return;
-        unreadLoading[serverKey] = true;
-        try {
-            const found = {};
-            let cursor = "";
-            const seenCursors = {};
-            for (let page = 0; page < 20; page++) {
-                let requestPath = "/api/session?parentID=null&archived=false&limit=200&order=desc";
-                if (cursor !== "") requestPath += `&cursor=${Server.EncodeUri(cursor)}`;
-                const res = await Server.RequestAsync("GET", requestPath, undefined, {
-                    server: serverKey,
-                    timeout: 10,
-                });
-                if (!res || !res.ok) break;
-                const body = res.json || {};
-                const list = Array.isArray(body.data) ? body.data : [];
-                for (let i = 0; i < list.length; i++) {
-                    const session = list[i];
-                    if (!session || !session.id) continue;
-                    const time = session.time || {};
-                    const idle = time.idle;
-                    const viewed = time.viewed;
-                    found[session.id] = typeof idle === "number" && (typeof viewed !== "number" || idle > viewed);
-                }
-                const next = body.cursor && body.cursor.next;
-                if (
-                    typeof next !== "string" ||
-                    next === "" ||
-                    next === cursor ||
-                    seenCursors[next] ||
-                    list.length < 200
-                ) {
-                    break;
-                }
-                seenCursors[next] = true;
-                cursor = next;
-            }
-            unreadByServer[serverKey] = found;
-            unreadLoaded[serverKey] = true;
-        } catch (err) {
-            if (!unreadLoaded[serverKey]) {
-                unreadByServer[serverKey] = unreadByServer[serverKey] || {};
-                unreadLoaded[serverKey] = true;
-            }
-        } finally {
-            unreadLoading[serverKey] = false;
-            unreadChanged.Fire();
-        }
-    }
-
-    function ensureUnread(serverKey) {
-        if (unreadLoaded[serverKey] || unreadLoading[serverKey]) return;
-        task.spawn(() => fetchUnread(serverKey));
-    }
-
-    function refreshUnread(serverKey) {
-        if (unreadRefresh[serverKey] || !unreadLoaded[serverKey]) return;
-        unreadRefresh[serverKey] = true;
-        task.delay(0.25, () => {
-            unreadRefresh[serverKey] = false;
-            task.spawn(() => fetchUnread(serverKey));
-        });
-    }
-
-    function onSessionEvent(type, event) {
-        if (!event || !event.serverId || !event.data) return;
-        const id = event.data.sessionID;
-        const map = unreadByServer[event.serverId];
-        if (map && id) {
-            if (type === "session.viewed") {
-                if (map[id]) {
-                    map[id] = false;
-                    unreadChanged.Fire();
-                }
-            } else if (type === "session.idle") {
-                if (map[id] !== true) {
-                    map[id] = true;
-                    unreadChanged.Fire();
-                }
-            }
-        }
-        refreshUnread(event.serverId);
-    }
-
-    Server.OnEvent("session.idle", { server: "*" }).Connect((event) => onSessionEvent("session.idle", event));
-    Server.OnEvent("session.viewed", { server: "*" }).Connect((event) => onSessionEvent("session.viewed", event));
-
-    const optionHeight = Number(ctx.options && ctx.options.listHeight);
-    const optionOffset = Number(ctx.options && ctx.options.offset);
-    const state = Store.Value("ui", {
-        collapsedServers: {},
-        collapsedProjects: {},
-        visibleServers: {},
-        visibleProjects: {},
-        serverOrder: [],
-        projectOrder: [],
-        groupByProject: false,
-        latestFirst: true,
-    });
+    const state = Store.Value("ui", stateModule.defaultState());
 
     function stateValue() {
-        const value = state.Get() || {};
-        return {
-            collapsedServers: value.collapsedServers || {},
-            collapsedProjects: value.collapsedProjects || {},
-            visibleServers: value.visibleServers || {},
-            visibleProjects: value.visibleProjects || {},
-            serverOrder: Array.isArray(value.serverOrder) ? value.serverOrder : [],
-            projectOrder: Array.isArray(value.projectOrder) ? value.projectOrder : [],
-            groupByProject: value.groupByProject === true,
-            latestFirst: value.latestFirst !== false,
-        };
+        return stateModule.stateValue(state);
     }
 
-    function saveState(value) {
-        state.Set({
-            collapsedServers: value.collapsedServers,
-            collapsedProjects: value.collapsedProjects,
-            visibleServers: value.visibleServers,
-            visibleProjects: value.visibleProjects,
-            serverOrder: value.serverOrder,
-            projectOrder: value.projectOrder,
-            groupByProject: value.groupByProject,
-            latestFirst: value.latestFirst,
+    function storeVersion() {
+        if (state && typeof state.Version === "function") return String(state.Version());
+        return JSON.stringify(stateValue());
+    }
+
+    const deletedSessions = {};
+    const deletingSessions = {};
+    const deleteGuards = {};
+
+    function currentGroupKeys(projectMode) {
+        const value = stateValue();
+        const data = model.buildRowModel({
+            sessions: Sessions.List({ server: "*" }) || [],
+            servers: Servers.List() || [],
+            routed: Sessions.Routed() || null,
+            uiState: Object.assign({}, value, { groupByProject: projectMode }),
+            unreadByServer: loaders.getUnreadByServer(),
+            projectNames: loaders.getProjectNames(),
+            deletedSessions,
+            branchFor: () => "",
         });
+        return data.order;
     }
 
-    function reorderGroup(draggedKey, targetKey, projectMode, placement, displayedOrder) {
-        if (!draggedKey || !targetKey || draggedKey === targetKey) return;
-        const value = stateValue();
-        const field = projectMode ? "projectOrder" : "serverOrder";
-        const current = Array.isArray(displayedOrder) && displayedOrder.length > 0 ? displayedOrder : value[field];
-        const without = [];
-        for (let i = 0; i < current.length; i++) {
-            if (current[i] !== draggedKey && without.indexOf(current[i]) === -1) {
-                without.push(current[i]);
+    function showDeleteError(detail) {
+        if (Toast && typeof Toast.Error === "function") {
+            Toast.Error("Failed to delete session", detail || "Try again.");
+        }
+    }
+
+    function cleanupDeletedSessions(sessionList) {
+        const keys = Object.keys(deletedSessions);
+        if (keys.length === 0) return;
+        const present = {};
+        for (let i = 0; i < sessionList.length; i++) {
+            const session = sessionList[i];
+            if (!session || !session.id) continue;
+            present[`${session.serverId || "local"}\n${session.id}`] = true;
+        }
+        for (let i = 0; i < keys.length; i++) {
+            if (!present[keys[i]]) delete deletedSessions[keys[i]];
+        }
+    }
+
+    async function deleteSession(row) {
+        if (!row || !row.session || !row.session.id) return false;
+        const session = row.session;
+        const serverKey = row.serverKey || session.serverId || "local";
+        const sessionId = session.id;
+        const sessionKey = `${serverKey}\n${sessionId}`;
+        if (deleteGuards[sessionKey] || deletingSessions[sessionKey] || deletedSessions[sessionKey]) {
+            return false;
+        }
+        deleteGuards[sessionKey] = true;
+        try {
+            if (Dialog && typeof Dialog.ConfirmAsync === "function") {
+                let confirmed = false;
+                try {
+                    confirmed = await Dialog.ConfirmAsync({
+                        title: "Delete session?",
+                        body: `Delete "${row.title || model.sessionTitle(session)}"? This cannot be undone.`,
+                        confirmLabel: "Delete",
+                        cancelLabel: "Cancel",
+                        destructive: true,
+                    });
+                } catch (err) {
+                    confirmed = false;
+                }
+                if (!confirmed) return false;
             }
+            if (runtime.isDisposed()) return false;
+            deletingSessions[sessionKey] = true;
+            deletionsChanged.Fire();
+            let ok = false;
+            let detail = "Try again.";
+            try {
+                const res = await Server.RequestAsync(
+                    "DELETE",
+                    `/api/session/${Server.EncodeUri(sessionId)}`,
+                    undefined,
+                    { server: serverKey, timeout: 10 }
+                );
+                if (res && res.ok) {
+                    ok = true;
+                } else if (res && res.status) {
+                    detail = `Server returned ${res.status}`;
+                }
+            } catch (err) {
+                detail = err && err.message ? String(err.message) : "Try again.";
+            }
+            delete deletingSessions[sessionKey];
+            if (runtime.isDisposed()) return ok;
+            if (ok) {
+                deletedSessions[sessionKey] = true;
+                loaders.removeUnread(serverKey, sessionId);
+                deletionsChanged.Fire();
+                return true;
+            }
+            deletionsChanged.Fire();
+            showDeleteError(detail);
+            return false;
+        } finally {
+            delete deleteGuards[sessionKey];
         }
-        const target = without.indexOf(targetKey);
-        if (target === -1) return;
-        const insertAt = placement === "before" ? target : target + 1;
-        without.splice(insertAt, 0, draggedKey);
-        const updated = Object.assign({}, value);
-        updated[field] = without;
-        saveState(updated);
     }
 
-    function toggleGroup(key, projectMode) {
-        const value = stateValue();
-        const field = projectMode ? "collapsedProjects" : "collapsedServers";
-        const next = {};
-        const source = value[field];
-        const keys = Object.keys(source);
-        for (let i = 0; i < keys.length; i++) {
-            next[keys[i]] = source[keys[i]];
-        }
-        next[key] = !next[key];
-        const updated = Object.assign({}, value);
-        updated[field] = next;
-        saveState(updated);
-    }
-
-    function showMore(groupKey, projectMode) {
-        const value = stateValue();
-        const field = projectMode ? "visibleProjects" : "visibleServers";
-        const source = value[field];
-        const current = typeof source[groupKey] === "number" && source[groupKey] > 0 ? source[groupKey] : SESSIONS_PER_PAGE;
-        const next = {};
-        const keys = Object.keys(source);
-        for (let i = 0; i < keys.length; i++) {
-            next[keys[i]] = source[keys[i]];
-        }
-        next[groupKey] = current + SESSIONS_PER_PAGE;
-        const updated = Object.assign({}, value);
-        updated[field] = next;
-        saveState(updated);
+    if (typeof ctx.AddCommand === "function") {
+        ctx.AddCommand({
+            id: "toggle-group-by-project",
+            title: "Session groups: Toggle group by project",
+            description: "Switch between server groups and project groups",
+            run: () => {
+                stateModule.toggleGroupByProject(state);
+            },
+        });
+        ctx.AddCommand({
+            id: "toggle-latest-first",
+            title: "Session groups: Toggle latest first",
+            description: "Sort sessions newest or oldest first",
+            run: () => {
+                stateModule.toggleLatestFirst(state);
+            },
+        });
+        ctx.AddCommand({
+            id: "collapse-all-groups",
+            title: "Session groups: Collapse all groups",
+            description: "Collapse every group in the current grouping",
+            run: () => {
+                const value = stateValue();
+                const keys = currentGroupKeys(value.groupByProject);
+                stateModule.collapseAllGroups(state, value.groupByProject, keys);
+            },
+        });
+        ctx.AddCommand({
+            id: "expand-all-groups",
+            title: "Session groups: Expand all groups",
+            description: "Expand every group in the current grouping",
+            run: () => {
+                const value = stateValue();
+                stateModule.expandAllGroups(state, value.groupByProject);
+            },
+        });
     }
 
     ctx.AddSlot({
         id: "sidebar-session-groups",
         at: "sidebar.section",
         order: 0,
-        render: (view, props) => {
-            const uiState = stateValue();
-            const listHeight = optionHeight > 0
-                ? optionHeight
-                : Math.max(MIN_LIST_HEIGHT, Math.round(rightHeight - (optionOffset > 0 ? optionOffset : LIST_HEIGHT_OFFSET)));
+        render: (view) => {
             const servers = Servers.List() || [];
             const sessions = Sessions.List({ server: "*" }) || [];
             const routed = Sessions.Routed() || null;
-
-            const names = {};
-            for (let i = 0; i < servers.length; i++) {
-                const server = servers[i];
-                names[server.key] = serverName(server, server.key);
-            }
-
-            function sessionEntry(session, showServer) {
-                const serverKey = session.serverId || "local";
-                const directory = session.directory || "";
-                const branch = directory ? branchRecord(serverKey, directory).branch : "";
-                return {
-                    kind: "session",
-                    key: `session:${serverKey}:${session.id}`,
-                    session,
-                    serverKey,
-                    serverLabel: names[serverKey] || String(serverKey),
-                    worktree: worktreeName(directory),
-                    branch,
-                    showServer,
-                };
-            }
-
-            const byProject = uiState.groupByProject;
-            const groups = {};
-            const groupLabels = {};
-            const order = [];
-            const unreadSessions = [];
-            for (let i = 0; i < sessions.length; i++) {
-                const session = sessions[i];
-                if (!session || !session.id || session.parentId) continue;
-                const serverKey = session.serverId || "local";
-                ensureUnread(serverKey);
-                const routedHere = routed && (routed.serverId || "local") === serverKey && routed.id === session.id;
-                const unreadMap = unreadByServer[serverKey];
-                if (unreadMap && unreadMap[session.id] === true && !routedHere) {
-                    unreadSessions.push(session);
-                    continue;
-                }
-                let key;
-                let label;
-                if (byProject) {
-                    key = session.projectId || `dir:${serverKey}:${session.directory || ""}`;
-                    label = projectLabel(serverKey, session);
-                } else {
-                    key = serverKey;
-                    label = names[serverKey] || String(serverKey);
-                }
-                if (!groups[key]) {
-                    groups[key] = [];
-                    groupLabels[key] = label;
-                    order.push(key);
-                } else if (byProject && label && label !== groupLabels[key]) {
-                    const current = String(groupLabels[key]);
-                    if (current > label) groupLabels[key] = label;
-                }
-                groups[key].push(session);
-            }
-
-            const latestSort = uiState.latestFirst
-                ? (a, b) => lastActivity(b) - lastActivity(a)
-                : (a, b) => lastActivity(a) - lastActivity(b);
-            unreadSessions.sort(latestSort);
-            for (let i = 0; i < order.length; i++) {
-                groups[order[i]].sort(latestSort);
-            }
-            const savedOrder = byProject ? uiState.projectOrder : uiState.serverOrder;
-            const orderIndex = {};
-            for (let i = 0; i < savedOrder.length; i++) {
-                orderIndex[savedOrder[i]] = i;
-            }
-            order.sort((a, b) => {
-                const ai = orderIndex[a];
-                const bi = orderIndex[b];
-                if (ai !== undefined || bi !== undefined) {
-                    if (ai === undefined) return 1;
-                    if (bi === undefined) return -1;
-                    return ai - bi;
-                }
-                const aName = String(groupLabels[a] || a).toLowerCase();
-                const bName = String(groupLabels[b] || b).toLowerCase();
-                return aName < bName ? -1 : aName > bName ? 1 : 0;
-            });
-
-            const collapsedMap = byProject ? uiState.collapsedProjects : uiState.collapsedServers;
-            const visibleMap = byProject ? uiState.visibleProjects : uiState.visibleServers;
-            const rows = [];
-            for (let i = 0; i < unreadSessions.length; i++) {
-                rows.push(sessionEntry(unreadSessions[i], true));
-            }
-            for (let i = 0; i < order.length; i++) {
-                const groupKey = order[i];
-                const group = groups[groupKey];
-                const collapsed = collapsedMap[groupKey] === true;
-                rows.push({
-                    kind: "group",
-                    key: `group:${byProject ? "p" : "s"}:${groupKey}`,
-                    groupKey,
-                    groupByProject: byProject,
-                    label: groupLabels[groupKey] || String(groupKey),
-                    count: group.length,
-                    collapsed,
-                });
-                if (!collapsed) {
-                    const savedLimit = visibleMap[groupKey];
-                    const limit = typeof savedLimit === "number" && savedLimit > 0 ? savedLimit : SESSIONS_PER_PAGE;
-                    const visibleCount = Math.min(group.length, limit);
-                    for (let j = 0; j < visibleCount; j++) {
-                        rows.push(sessionEntry(group[j], byProject));
-                    }
-                    if (group.length > visibleCount) {
-                        rows.push({
-                            kind: "more",
-                            key: `more:${byProject ? "p" : "s"}:${groupKey}`,
-                            groupKey,
-                            groupByProject: byProject,
-                            remaining: group.length - visibleCount,
-                        });
-                    }
-                }
-            }
-
-            const routedKey = routed ? `${routed.serverId || "local"}\n${routed.id}` : "";
-            const sessionDigest = sessions
-                .map((s) => `${s.serverId || "local"}:${s.id}:${s.version}:${s.title || ""}:${s.updated || 0}:${s.busy ? 1 : 0}:${s.status || ""}`)
-                .join("|");
-            const serverDigest = servers.map((s) => `${s.key}:${s.name || ""}:${s.label || ""}:${s.state || ""}`).join("|");
             const theme = Theme.Current();
+            const routedKey = routed ? `${routed.serverId || "local"}\n${routed.id}` : "";
             const themeKey = theme ? `${theme.id}:${theme.scheme || ""}` : "";
-            const version = `${sessionDigest}#${serverDigest}#${routedKey}#${JSON.stringify(uiState)}#${themeKey}#${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}`;
+            const serverDigest = servers
+                .map((server) =>
+                    server
+                        ? `${server.key}:${server.name || ""}:${server.label || ""}:${server.state || ""}`
+                        : ""
+                )
+                .join("|");
+            const sessionDigest = sessions
+                .map((session) => {
+                    if (!session) return "";
+                    return [
+                        session.serverId || "local",
+                        session.id,
+                        session.version,
+                        session.title || "",
+                        session.directory || "",
+                        session.projectId || "",
+                        session.parentId ? 1 : 0,
+                        session.updated || 0,
+                        session.created || 0,
+                        session.usageCreated || 0,
+                        session.busy ? 1 : 0,
+                        session.status || "",
+                    ].join(":");
+                })
+                .join("|");
+            const stateVersion = storeVersion();
+            const layoutHeight = model.resolveListHeight(parsedOptions, rightHeight);
+            const version = [
+                stateVersion,
+                serverDigest,
+                sessionDigest,
+                `r:${routedKey}:${routed ? routed.version || "" : ""}`,
+                `t:${themeKey}`,
+                `h:${layoutHeight}:${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}:${deletionsChanged.Version()}:${hoverChanged.Version()}`,
+            ].join("#");
 
-            function sessionRow(row) {
-                const session = row.session;
-                const active = routedKey === `${row.serverKey}\n${session.id}`;
-                const running = session.busy === true || session.status === "busy";
-                const titleChildren = [
-                    ui.text(sessionTitle(session), {
-                        key: `${row.key}:title`,
-                        size: 13,
-                        color: active ? "text-strong" : "text-chrome",
-                        weight: active ? "medium" : undefined,
-                        noWrap: true,
-                        truncate: true,
-                        shrink: true,
-                        grow: 1,
-                    }),
-                ];
-                if (running) {
-                    titleChildren.push(ui.loader({ key: `${row.key}:loader`, size: 12, help: "Running" }));
+            return view.Memo("session-groups-section", version, () => {
+                cleanupDeletedSessions(sessions);
+                const currentState = stateValue();
+                const modelData = model.buildRowModel({
+                    sessions,
+                    servers,
+                    routed,
+                    uiState: currentState,
+                    unreadByServer: loaders.getUnreadByServer(),
+                    projectNames: loaders.getProjectNames(),
+                    deletedSessions,
+                    deletingSessions,
+                    hoveredRowKey,
+                    branchFor: (serverKey, directory) => loaders.branchRecord(serverKey, directory).branch,
+                });
+                const rows = modelData.rows;
+                const order = modelData.order;
+
+                for (let i = 0; i < modelData.ensureUnreadServers.length; i++) {
+                    loaders.ensureUnread(modelData.ensureUnreadServers[i]);
                 }
-                if (row.showServer) {
-                    titleChildren.push(
-                        ui.row(
-                            {
-                                key: `${row.key}:server`,
-                                px: 4,
-                                h: 16,
-                                radius: 4,
-                                fill: active ? "surface-2" : "surface-1",
-                                align: "center",
+                for (let i = 0; i < modelData.missingProjects.length; i++) {
+                    const missing = modelData.missingProjects[i];
+                    loaders.ensureProjectForMissing(missing.serverKey, missing.projectId);
+                }
+
+                function openSession(row, focus) {
+                    Tabs.Open({
+                        server: row.serverKey,
+                        sessionId: row.session.id,
+                        focus,
+                    });
+                }
+
+                function copyText(text) {
+                    if (!text) return;
+                    if (System && typeof System.CopyText === "function") System.CopyText(text);
+                }
+
+                async function openContextMenu(event, label, items) {
+                    if (!items || items.length === 0) return null;
+                    const x = event && typeof event.x === "number" ? event.x : 0;
+                    const y = event && typeof event.y === "number" ? event.y : 0;
+                    try {
+                        return await Menu.OpenAsync({ x, y, label, items });
+                    } catch (err) {
+                        return null;
+                    }
+                }
+
+                async function handleSessionContextMenu(row, event) {
+                    const items = [{ id: "open-background", title: "Open in background" }];
+                    if (row.session.directory) {
+                        items.push({ id: "copy-directory", title: "Copy directory" });
+                    }
+                    items.push({ id: "copy-session-id", title: "Copy session ID" });
+                    items.push({ id: "delete-session", title: "Delete session", danger: true });
+                    const picked = await openContextMenu(event, "Session actions", items);
+                    if (!picked) return;
+                    if (picked === "open-background") {
+                        openSession(row, false);
+                    } else if (picked === "copy-directory") {
+                        copyText(row.session.directory);
+                    } else if (picked === "copy-session-id") {
+                        copyText(row.session.id);
+                    } else if (picked === "delete-session") {
+                        await deleteSession(row);
+                    }
+                }
+
+                async function handleGroupContextMenu(row, event) {
+                    const current = stateValue();
+                    const field = row.groupByProject ? "projectOrder" : "serverOrder";
+                    const hasCustomOrder =
+                        Array.isArray(current[field]) && current[field].length > 0;
+                    const index = order.indexOf(row.groupKey);
+                    const items = [
+                        {
+                            id: "toggle",
+                            title: row.collapsed ? "Expand group" : "Collapse group",
+                        },
+                    ];
+                    if (index > 0) items.push({ id: "move-up", title: "Move up" });
+                    if (index !== -1 && index < order.length - 1) {
+                        items.push({ id: "move-down", title: "Move down" });
+                    }
+                    if (row.canShowFewer) {
+                        items.push({ id: "show-fewer", title: "Show fewer" });
+                    }
+                    items.push({ id: "collapse-all", title: "Collapse all groups" });
+                    items.push({ id: "expand-all", title: "Expand all groups" });
+                    if (hasCustomOrder) {
+                        items.push({ id: "reset-order", title: "Reset group order" });
+                    }
+                    const picked = await openContextMenu(event, "Group actions", items);
+                    if (!picked) return;
+                    if (picked === "toggle") {
+                        stateModule.toggleGroup(state, row.groupKey, row.groupByProject);
+                    } else if (picked === "move-up" && index > 0) {
+                        stateModule.reorderGroups(
+                            state,
+                            row.groupByProject,
+                            order,
+                            row.groupKey,
+                            order[index - 1],
+                            "before"
+                        );
+                    } else if (picked === "move-down" && index !== -1 && index < order.length - 1) {
+                        stateModule.reorderGroups(
+                            state,
+                            row.groupByProject,
+                            order,
+                            row.groupKey,
+                            order[index + 1],
+                            "after"
+                        );
+                    } else if (picked === "show-fewer") {
+                        stateModule.resetVisibleLimit(state, row.groupKey, row.groupByProject);
+                    } else if (picked === "collapse-all") {
+                        stateModule.collapseAllGroups(state, row.groupByProject, order);
+                    } else if (picked === "expand-all") {
+                        stateModule.expandAllGroups(state, row.groupByProject);
+                    } else if (picked === "reset-order") {
+                        stateModule.resetGroupOrder(state, row.groupByProject);
+                    }
+                }
+
+                function sessionRow(row) {
+                    const active = row.active;
+                    const status = row.status;
+                    const deleting = row.deleting === true;
+                    const titleChildren = [];
+                    if (row.unread) {
+                        titleChildren.push(
+                            ui.box({
+                                key: `${row.key}:unread`,
+                                w: 6,
+                                h: 6,
+                                radius: 3,
+                                fill: "accent",
                                 shrink: true,
-                                maxW: 78,
-                            },
-                            [
-                                ui.text(row.serverLabel, {
-                                    size: 10,
-                                    color: active ? "text-weak" : "text-weaker",
-                                    noWrap: true,
-                                    truncate: true,
-                                }),
-                            ]
-                        )
-                    );
-                }
-
-                const metaChildren = [];
-                if (row.worktree) {
-                    metaChildren.push(
-                        ui.text(row.worktree, {
-                            key: `${row.key}:worktree`,
-                            size: 10,
-                            color: active ? "text-weak" : "text-weaker",
-                            noWrap: true,
-                            truncate: true,
-                            shrink: true,
-                            maxW: 96,
-                        })
-                    );
-                }
-                if (row.branch) {
-                    if (row.worktree) {
-                        metaChildren.push(
-                            ui.text("·", {
-                                key: `${row.key}:sep`,
-                                size: 10,
-                                color: "text-faint",
-                                noWrap: true,
+                                label: "Unread",
+                                help: "Unread",
                             })
                         );
                     }
-                    metaChildren.push(
-                        ui.text(row.branch, {
-                            key: `${row.key}:branch`,
-                            size: 10,
-                            color: active ? "text-weak" : "text-weaker",
+                    titleChildren.push(
+                        ui.text(row.title, {
+                            key: `${row.key}:title`,
+                            size: 13,
+                            color: active ? "text-strong" : "text-chrome",
+                            weight: active ? "medium" : undefined,
                             noWrap: true,
                             truncate: true,
                             shrink: true,
                             grow: 1,
                         })
                     );
-                }
+                    if (status.fill) {
+                        titleChildren.push(
+                            ui.box({
+                                key: `${row.key}:status`,
+                                w: 6,
+                                h: 6,
+                                radius: 3,
+                                fill: status.fill,
+                                shrink: true,
+                                role: "status",
+                                label: status.text,
+                                help: status.text,
+                            })
+                        );
+                    }
+                    if (row.showServer) {
+                        titleChildren.push(
+                            ui.row(
+                                {
+                                    key: `${row.key}:server`,
+                                    px: 4,
+                                    h: 16,
+                                    radius: 4,
+                                    fill: active ? "surface-2" : "surface-1",
+                                    align: "center",
+                                    shrink: true,
+                                    maxW: 78,
+                                },
+                                [
+                                    ui.text(row.serverLabel, {
+                                        size: 10,
+                                        color: active ? "text-weak" : "text-weaker",
+                                        noWrap: true,
+                                        truncate: true,
+                                    }),
+                                ]
+                            )
+                        );
+                    }
 
-                const rowChildren = [
-                    ui.row(
-                        {
-                            key: `${row.key}:line1`,
-                            w: "full",
-                            h: 18,
-                            gap: 6,
-                            align: "center",
-                        },
-                        titleChildren
-                    ),
-                ];
-                if (metaChildren.length > 0) {
-                    rowChildren.push(
+                    const metaChildren = [];
+                    if (row.worktree) {
+                        metaChildren.push(
+                            ui.text(row.worktree, {
+                                key: `${row.key}:worktree`,
+                                size: 10,
+                                color: active ? "text-weak" : "text-weaker",
+                                noWrap: true,
+                                truncate: true,
+                                shrink: true,
+                                maxW: 96,
+                            })
+                        );
+                    }
+                    if (row.branch) {
+                        if (row.worktree) {
+                            metaChildren.push(
+                                ui.text("·", {
+                                    key: `${row.key}:sep`,
+                                    size: 10,
+                                    color: "text-faint",
+                                    noWrap: true,
+                                })
+                            );
+                        }
+                        metaChildren.push(
+                            ui.text(row.branch, {
+                                key: `${row.key}:branch`,
+                                size: 10,
+                                color: active ? "text-weak" : "text-weaker",
+                                noWrap: true,
+                                truncate: true,
+                                shrink: true,
+                                grow: 1,
+                            })
+                        );
+                    }
+
+                    const rowChildren = [
                         ui.row(
                             {
-                                key: `${row.key}:line2`,
+                                key: `${row.key}:line1`,
                                 w: "full",
-                                h: 14,
-                                gap: 4,
+                                h: 18,
+                                gap: 6,
                                 align: "center",
                             },
-                            metaChildren
+                            titleChildren
+                        ),
+                    ];
+                    if (metaChildren.length > 0) {
+                        rowChildren.push(
+                            ui.row(
+                                {
+                                    key: `${row.key}:line2`,
+                                    w: "full",
+                                    h: 14,
+                                    gap: 4,
+                                    align: "center",
+                                },
+                                metaChildren
+                            )
+                        );
+                    }
+
+                    const metaText = [row.worktree, row.branch].filter(Boolean).join(" · ");
+                    const labelParts = [row.title];
+                    if (metaText) labelParts.push(metaText);
+                    if (status.text) labelParts.push(status.text);
+                    labelParts.push(row.serverLabel);
+                    const help =
+                        `${row.title}${metaText ? " · " + metaText : ""} on ${row.serverLabel}` +
+                        (status.text ? ` · ${status.text}` : "");
+
+                    const actionChildren = [];
+                    if (status.running && !row.hovered) {
+                        actionChildren.push(
+                            ui.loader({ key: `${row.key}:loader`, size: 12, help: "Running" })
+                        );
+                    }
+                    actionChildren.push(
+                        ui.box(
+                            {
+                                key: `${row.key}:delete`,
+                                role: "button",
+                                label: `Delete ${row.title}`,
+                                help: "Delete session",
+                                pin: { top: 0, left: 0 },
+                                w: 18,
+                                h: 18,
+                                center: true,
+                                radius: 4,
+                                focusable: true,
+                                disabled: deleting,
+                                revealOnHover: true,
+                                hover: "surface-hover",
+                                press: "surface-press",
+                                onPress: view.Handler(() => deleteSession(row)),
+                            },
+                            [
+                                ui.icon("trash", {
+                                    key: `${row.key}:delete-icon`,
+                                    size: 12,
+                                    color: "icon-weak",
+                                    shrink: true,
+                                }),
+                            ]
                         )
+                    );
+
+                    return ui.frame(
+                        {
+                            key: `${row.key}:frame`,
+                            w: "full",
+                            onContextMenu: view.Handler((event) =>
+                                handleSessionContextMenu(row, event)
+                            ),
+                        },
+                        [
+                            ui.row(
+                                {
+                                    key: `${row.key}:row`,
+                                    w: "full",
+                                    py: 3,
+                                    px: 6,
+                                    gap: 4,
+                                    align: "start",
+                                    radius: 4,
+                                    selected: active,
+                                    hover: active ? undefined : "surface-hover",
+                                    hoverGroup: true,
+                                    onHover: view.Handler((event) => {
+                                        const entered = Boolean(event && event.entered);
+                                        if (entered) {
+                                            const next = status.running ? row.key : "";
+                                            if (hoveredRowKey !== next) {
+                                                hoveredRowKey = next;
+                                                hoverChanged.Fire();
+                                            }
+                                        } else if (hoveredRowKey === row.key) {
+                                            hoveredRowKey = "";
+                                            hoverChanged.Fire();
+                                        }
+                                    }),
+                                },
+                                [
+                                    ui.col(
+                                        {
+                                            key: row.key,
+                                            role: "button",
+                                            label: labelParts.join(" — "),
+                                            help,
+                                            grow: 1,
+                                            shrink: true,
+                                            gap: 1,
+                                            focusable: true,
+                                            onPress: view.Handler(() => openSession(row, true)),
+                                            onMiddlePress: view.Handler(() => openSession(row, false)),
+                                        },
+                                        rowChildren
+                                    ),
+                                    ui.box(
+                                        {
+                                            key: `${row.key}:action`,
+                                            w: 18,
+                                            h: 18,
+                                            center: true,
+                                            shrink: true,
+                                        },
+                                        actionChildren
+                                    ),
+                                ]
+                            ),
+                        ]
                     );
                 }
 
-                const metaText = [row.worktree, row.branch].filter(Boolean).join(" · ");
-                const labelParts = [sessionTitle(session)];
-                if (metaText) labelParts.push(metaText);
-                if (running) labelParts.push("running");
-                labelParts.push(row.serverLabel);
+                function groupRow(row) {
+                    const dragGroup = row.groupByProject
+                        ? "session-groups-project"
+                        : "session-groups-server";
+                    const toggleLabel = row.collapsed
+                        ? `Show ${row.label} sessions`
+                        : `Hide ${row.label} sessions`;
+                    return ui.dropZone(
+                        {
+                            key: row.key,
+                            group: dragGroup,
+                            w: "full",
+                            onDrop: view.Handler((event) => {
+                                if (!event || typeof event.data !== "string") return;
+                                stateModule.reorderGroups(
+                                    state,
+                                    row.groupByProject,
+                                    order,
+                                    event.data,
+                                    row.groupKey,
+                                    event.placement
+                                );
+                            }),
+                        },
+                        [
+                            ui.dragItem(
+                                {
+                                    key: `${row.key}:drag`,
+                                    group: dragGroup,
+                                    data: row.groupKey,
+                                    label: row.label,
+                                    w: "full",
+                                },
+                                [
+                                    ui.frame(
+                                        {
+                                            key: `${row.key}:frame`,
+                                            w: "full",
+                                            onContextMenu: view.Handler((event) =>
+                                                handleGroupContextMenu(row, event)
+                                            ),
+                                        },
+                                        [
+                                            ui.row(
+                                                {
+                                                    key: `${row.key}:row`,
+                                                    role: "group",
+                                                    label: `${row.label}, ${model.countLabel(row.count)}`,
+                                                    w: "full",
+                                                    h: 28,
+                                                    px: 6,
+                                                    gap: 6,
+                                                    align: "center",
+                                                    radius: 4,
+                                                },
+                                                [
+                                                    ui.box(
+                                                        {
+                                                            key: `${row.key}:toggle`,
+                                                            role: "button",
+                                                            label: toggleLabel,
+                                                            help: toggleLabel,
+                                                            w: 20,
+                                                            h: 20,
+                                                            center: true,
+                                                            radius: 4,
+                                                            focusable: true,
+                                                            hover: "surface-hover",
+                                                            press: "surface-press",
+                                                            onPress: view.Handler(() =>
+                                                                stateModule.toggleGroup(
+                                                                    state,
+                                                                    row.groupKey,
+                                                                    row.groupByProject
+                                                                )
+                                                            ),
+                                                        },
+                                                        [
+                                                            ui.icon(
+                                                                row.collapsed
+                                                                    ? "chevron-right"
+                                                                    : "chevron-down",
+                                                                {
+                                                                    key: `${row.key}:chevron`,
+                                                                    size: 12,
+                                                                    color: "icon-weak",
+                                                                    shrink: true,
+                                                                }
+                                                            ),
+                                                        ]
+                                                    ),
+                                                    ui.text(row.label, {
+                                                        size: 13,
+                                                        weight: "medium",
+                                                        color: "text-weak",
+                                                        noWrap: true,
+                                                        truncate: true,
+                                                        shrink: true,
+                                                        grow: 1,
+                                                    }),
+                                                    ui.text(String(row.count), {
+                                                        size: 11,
+                                                        color: "text-faint",
+                                                        noWrap: true,
+                                                    }),
+                                                ]
+                                            ),
+                                        ]
+                                    ),
+                                ]
+                            ),
+                        ]
+                    );
+                }
 
-                return ui.col(
-                    {
+                function moreRow(row) {
+                    return ui.row(
+                        {
+                            key: row.key,
+                            role: "button",
+                            label: `Show more, ${row.remaining} remaining`,
+                            help: "Show more sessions",
+                            w: "full",
+                            h: 28,
+                            px: 6,
+                            align: "center",
+                            justify: "center",
+                            radius: 4,
+                            focusable: true,
+                            hover: "surface-hover",
+                            press: "surface-press",
+                            onPress: view.Handler(() =>
+                                stateModule.showMore(state, row.groupKey, row.groupByProject)
+                            ),
+                        },
+                        [
+                            ui.text("Show more", {
+                                key: `${row.key}:label`,
+                                size: 12,
+                                weight: "medium",
+                                color: "text-weak",
+                                noWrap: true,
+                                textAlign: "center",
+                            }),
+                        ]
+                    );
+                }
+
+                function dividerRow(row) {
+                    return ui.divider({
                         key: row.key,
-                        role: "button",
-                        label: labelParts.join(" — "),
-                        help: `${sessionTitle(session)}${metaText ? " · " + metaText : ""} on ${row.serverLabel}`,
                         w: "full",
-                        py: 3,
-                        px: 6,
-                        gap: 1,
-                        radius: 4,
-                        selected: active,
-                        hover: active ? undefined : "surface-hover",
-                        press: active ? undefined : "surface-press",
-                        onPress: view.Handler(() => {
-                            Tabs.Open({
-                                server: row.serverKey,
-                                sessionId: session.id,
-                                focus: true,
-                            });
-                        }),
-                    },
-                    rowChildren
-                );
-            }
+                        my: 2,
+                        color: "border-weak",
+                    });
+                }
 
-            function groupRow(row) {
-                const dragGroup = row.groupByProject ? "session-groups-project" : "session-groups-server";
-                return ui.dropZone(
-                    {
-                        key: row.key,
-                        group: dragGroup,
-                        w: "full",
-                        onDrop: view.Handler((event) => {
-                            if (!event || typeof event.data !== "string") return;
-                            reorderGroup(event.data, row.groupKey, row.groupByProject, event.placement, order);
-                        }),
-                    },
-                    [
-                        ui.dragItem(
-                            {
-                                key: `${row.key}:drag`,
-                                group: dragGroup,
-                                data: row.groupKey,
-                                label: row.label,
-                                w: "full",
-                            },
-                            [
-                                ui.row(
-                                    {
-                                        key: `${row.key}:row`,
-                                        role: "group",
-                                        label: `${row.label}, ${countLabel(row.count)}`,
-                                        w: "full",
-                                        h: 28,
-                                        px: 6,
-                                        gap: 6,
-                                        align: "center",
-                                        radius: 4,
-                                        hover: "surface-hover",
-                                        press: "surface-press",
-                                    },
-                                    [
-                                        ui.box(
-                                            {
-                                                key: `${row.key}:toggle`,
-                                                role: "button",
-                                                label: row.collapsed ? `Show ${row.label} sessions` : `Hide ${row.label} sessions`,
-                                                help: row.collapsed ? `Show ${row.label} sessions` : `Hide ${row.label} sessions`,
-                                                w: 20,
-                                                h: 20,
-                                                center: true,
-                                                radius: 4,
-                                                focusable: true,
-                                                hover: "surface-hover",
-                                                press: "surface-press",
-                                                onPress: view.Handler(() => toggleGroup(row.groupKey, row.groupByProject)),
-                                            },
-                                            [
-                                                ui.icon(row.collapsed ? "chevron-right" : "chevron-down", {
-                                                    key: `${row.key}:chevron`,
-                                                    size: 12,
-                                                    color: "icon-weak",
-                                                    shrink: true,
-                                                }),
-                                            ]
-                                        ),
-                                        ui.text(row.label, {
-                                            size: 13,
-                                            weight: "medium",
-                                            color: "text-weak",
-                                            noWrap: true,
-                                            truncate: true,
-                                            shrink: true,
-                                            grow: 1,
-                                        }),
-                                        ui.text(String(row.count), {
-                                            size: 11,
-                                            color: "text-faint",
-                                            noWrap: true,
-                                        }),
-                                    ]
-                                ),
-                            ]
-                        ),
-                    ]
-                );
-            }
-
-            function moreRow(row) {
-                return ui.row(
-                    {
-                        key: row.key,
-                        role: "button",
-                        label: `Show more, ${row.remaining} remaining`,
-                        help: "Show more sessions",
-                        w: "full",
-                        h: 28,
-                        px: 6,
-                        align: "center",
-                        justify: "center",
-                        radius: 4,
-                        hover: "surface-hover",
-                        press: "surface-press",
-                        onPress: view.Handler(() => showMore(row.groupKey, row.groupByProject)),
-                    },
-                    [
-                        ui.text("Show more", {
-                            key: `${row.key}:label`,
-                            size: 12,
-                            weight: "medium",
-                            color: "text-weak",
-                            noWrap: true,
-                            textAlign: "center",
-                        }),
-                    ]
-                );
-            }
-
-            return view.Memo("session-groups-section", version, () => {
                 const header = ui.row(
                     {
                         key: "session-groups-header",
@@ -795,7 +910,9 @@ module.exports = plugin.defineWindow((ctx) => {
                             size: "small",
                             w: 20,
                             h: 20,
+                            menuTrigger: true,
                             onPress: view.Handler(async () => {
+                                const current = stateValue();
                                 let picked;
                                 try {
                                     picked = await Menu.OpenAsync({
@@ -805,14 +922,14 @@ module.exports = plugin.defineWindow((ctx) => {
                                             {
                                                 id: "group-by-project",
                                                 title: "Group by project",
-                                                detail: uiState.groupByProject ? "On" : "Off",
-                                                checked: uiState.groupByProject,
+                                                detail: current.groupByProject ? "On" : "Off",
+                                                checked: current.groupByProject,
                                             },
                                             {
                                                 id: "latest-first",
                                                 title: "Latest first",
-                                                detail: uiState.latestFirst ? "On" : "Off",
-                                                checked: uiState.latestFirst,
+                                                detail: current.latestFirst ? "On" : "Off",
+                                                checked: current.latestFirst,
                                             },
                                         ],
                                     });
@@ -820,37 +937,51 @@ module.exports = plugin.defineWindow((ctx) => {
                                     return;
                                 }
                                 if (picked === "group-by-project") {
-                                    const value = stateValue();
-                                    value.groupByProject = !value.groupByProject;
-                                    saveState(value);
+                                    stateModule.toggleGroupByProject(state);
                                 } else if (picked === "latest-first") {
-                                    const value = stateValue();
-                                    value.latestFirst = !value.latestFirst;
-                                    saveState(value);
+                                    stateModule.toggleLatestFirst(state);
                                 }
                             }),
                         }),
                     ]
                 );
 
-                const body = rows.length === 0
-                    ? ui.col({ key: "session-groups-empty", w: "full", h: listHeight, gap: 4 }, [
-                        ui.text("No sessions", { size: 12, color: "text-faint", px: 6, py: 4 }),
-                    ])
-                    : ui.virtualList({
-                        key: "session-groups-list",
-                        w: "full",
-                        h: listHeight,
-                        count: rows.length,
-                        estimatedRowHeight: 44,
-                        gap: 1,
-                        version,
-                        rowKey: (index) => rows[index].key,
-                        renderRow: (index) => {
-                            const row = rows[index];
-                            return row.kind === "group" ? groupRow(row) : row.kind === "more" ? moreRow(row) : sessionRow(row);
-                        },
-                    });
+                const body =
+                    rows.length === 0
+                        ? ui.col(
+                              {
+                                  key: "session-groups-empty",
+                                  w: "full",
+                                  h: layoutHeight,
+                                  gap: 4,
+                              },
+                              [
+                                  ui.text("No sessions", {
+                                      size: 12,
+                                      color: "text-faint",
+                                      px: 6,
+                                      py: 4,
+                                  }),
+                              ]
+                          )
+                        : ui.virtualList({
+                              key: "session-groups-list",
+                              w: "full",
+                              h: layoutHeight,
+                              count: rows.length,
+                              estimatedRowHeight: 36,
+                              gap: 1,
+                              version,
+                              rowVersions: rows.map((row) => row.version),
+                              rowKey: (index) => rows[index].key,
+                              renderRow: (index) => {
+                                  const row = rows[index];
+                                  if (row.kind === "group") return groupRow(row);
+                                  if (row.kind === "more") return moreRow(row);
+                                  if (row.kind === "divider") return dividerRow(row);
+                                  return sessionRow(row);
+                              },
+                          });
 
                 return ui.col({ key: "session-groups", w: "full", gap: 2 }, [header, body]);
             });

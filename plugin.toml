@@ -2,7 +2,8 @@ id = "session-groups"
 name = "Sessions by server"
 version = "1.0.0"
 contract = "1.21"
-description = "Groups sidebar sessions by server and labels each row with its server"
+description = "Groups sidebar sessions by server or project with unread inbox, branch labels, status indicators, and native actions"
+capabilities = ["server-write"]
 
 [[stores]]
 name = "ui"

@@ -4,18 +4,21 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 
 ## Features
 
-- Groups sessions by server, or by project via the header menu.
-- Drag group headers up and down to reorder servers or projects; the order is saved.
-- Renders unread sessions at the top under **Sessions**, ungrouped like an inbox.
+- Groups sessions by server, or by project via the header menu. Project names resolve from `/api/project` with directory fallbacks; global and missing project ids stay scoped by server and directory.
+- Renders unread sessions at the top under **Sessions**, ungrouped like an inbox, with an accent dot and a divider before the first group.
 - Sorts sessions by latest activity first, or oldest first via the header menu.
-- Expands and collapses groups; collapsed state is remembered separately for server and project groupings.
-- Shows six sessions per expanded group with a **Show more** row that reveals the next six.
-- Shows each session's worktree folder and current git branch.
-- Shows a spinner next to running sessions.
+- Expands and collapses groups; collapsed state is remembered separately for server and project groupings. Collapsing a group resets its paging limit.
+- Shows six sessions per expanded group with a **Show more** row that reveals the next six; group context menus also offer **Show fewer**.
+- Drag group headers up and down to reorder servers or projects; the order is saved and hidden/offline groups are preserved. Dropping `inside` inserts before or after based on drag direction.
+- Shows each session's worktree folder and current git branch, including detached and non-git repositories.
+- Shows a spinner for busy sessions and accessible semantic indicators for `waiting-permission`, `waiting-question`, and `error` statuses.
+- Deletes sessions from a hover trash button or the session context menu after confirmation, hides them optimistically, and reports failures with a toast.
 - Highlights the active session and opens/focuses sessions on their own server.
 - Shows a server badge on ungrouped inbox rows and project-grouped rows; server-grouped rows omit it.
 - Hides subagent sessions and the built-in sidebar session list while the grouped view is active.
-- Unread state follows each server's idle/viewed timestamps and refreshes on session events. Manual unread marks are desktop-local and not exposed to plugins.
+- Unread state follows each server's idle/viewed timestamps, updates optimistically from session events, and paginates history with cursor cycle protection. Manual unread marks are desktop-local and not exposed to plugins.
+- Memoized rendering and per-row virtual-list versions keep unchanged frames cheap.
+- Retries failed branch, project, and unread loads when servers become ready or reconnect. Branch, project, and unread caches carry across plugin hot reloads.
 
 ## Installation
 
@@ -37,7 +40,27 @@ Or clone anywhere and add the directory to the `plugins` array in `~/.config/ope
 }
 ```
 
-OpenCode will ask you to enable the local plugin on first load. The plugin only requests UI and read-only access.
+OpenCode will ask you to enable the local plugin on first load. The plugin requests UI, read, and `server-write` access; `server-write` is used to delete sessions after you confirm.
+
+## Interactions
+
+- **Click a session:** open and focus it on its server.
+- **Hover or focus a session:** reveal the trash button to delete the session after confirmation.
+- **Middle-click a session:** open it in the background.
+- **Right-click a session:** open in background, copy directory, copy session ID, or delete the session.
+- **Right-click a group:** expand/collapse, move up/down, show fewer, collapse/expand all, or reset custom order.
+- **Group chevron:** expand or collapse the group from the keyboard or pointer.
+- **Header options button:** toggle group by project and latest-first sorting.
+- **Drag group headers:** reorder server or project groups.
+
+### Commands
+
+Registered in the OpenCode command palette:
+
+- `Session groups: Toggle group by project`
+- `Session groups: Toggle latest first`
+- `Session groups: Collapse all groups`
+- `Session groups: Expand all groups`
 
 ## Options
 
@@ -58,7 +81,7 @@ The defaults work with the default navigation layout. Both options can be set in
 ```
 
 - `listHeight`: explicit height of the grouped session list in points. Overrides `offset`.
-- `offset`: chrome height subtracted from the measured window height when `listHeight` is not set. Defaults to `237`.
+- `offset`: chrome height subtracted from the measured window height when `listHeight` is not set. Defaults to `237`; `0` is valid. Empty, negative, non-finite, and non-numeric values are ignored.
 
 ## Development
 
@@ -74,7 +97,10 @@ node --test
 
 ```text
 plugin.toml        Plugin manifest and declared store
-init.js            Window half: sidebar slot, grouping, sorting, menu, branch/project loading
-icons/             Plugin SVG icons (chevrons, vertical menu, sessions header)
+init.js            Window half: layout probe, slots, commands, and UI rendering
+model.js           Pure formatting, option parsing, grouping, sorting, reordering, and row model
+state.js           Store normalization and immutable state updates
+loaders.js         Branch queue, project resolver, unread tracker, lifecycle and hot-state wiring
+icons/             Plugin SVG icons (chevrons, vertical menu, sessions header, trash)
 test/              Node test suite using mocked OpenCode plugin services
 ```
