@@ -11,8 +11,8 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 - Shows six sessions per expanded group with a **Show more** row that reveals the next six; group context menus also offer **Show fewer**.
 - Drag group headers up and down to reorder servers or projects; the order is saved and hidden/offline groups are preserved. Dropping `inside` inserts before or after based on drag direction.
 - Shows each session's worktree folder and current git branch, including detached and non-git repositories.
-- Shows a spinner for busy sessions and accessible semantic indicators for `waiting-permission`, `waiting-question`, and `error` statuses.
-- Deletes sessions from a hover trash button or the session context menu after confirmation, hides them optimistically, and reports failures with a toast.
+- Shows a spinner in the right-side action slot for busy sessions and accessible semantic indicators for `waiting-permission`, `waiting-question`, and `error` statuses.
+- Deletes sessions from a hover trash button (replacing the running spinner while hovered) or the session context menu after confirmation, hides them optimistically, and reports failures with a toast.
 - Highlights the active session and opens/focuses sessions on their own server.
 - Shows a server badge on ungrouped inbox rows and project-grouped rows; server-grouped rows omit it.
 - Hides subagent sessions and the built-in sidebar session list while the grouped view is active.
@@ -45,7 +45,7 @@ OpenCode will ask you to enable the local plugin on first load. The plugin reque
 ## Interactions
 
 - **Click a session:** open and focus it on its server.
-- **Hover or focus a session:** reveal the trash button to delete the session after confirmation.
+- **Hover or focus a session:** reveal the trash button (replacing any running spinner while hovered) to delete the session after confirmation.
 - **Middle-click a session:** open it in the background.
 - **Right-click a session:** open in background, copy directory, copy session ID, or delete the session.
 - **Right-click a group:** expand/collapse, move up/down, show fewer, collapse/expand all, or reset custom order.
@@ -96,11 +96,11 @@ node --test
 ## Structure
 
 ```text
-plugin.toml        Plugin manifest and declared store
+plugin.toml        Plugin manifest, capabilities, and declared store
 init.js            Window half: layout probe, slots, commands, and UI rendering
 model.js           Pure formatting, option parsing, grouping, sorting, reordering, and row model
 state.js           Store normalization and immutable state updates
 loaders.js         Branch queue, project resolver, unread tracker, lifecycle and hot-state wiring
 icons/             Plugin SVG icons (chevrons, vertical menu, sessions header, trash)
-test/              Node test suite using mocked OpenCode plugin services
+test/              Node test suite (pure model unit tests and mocked plugin integration tests)
 ```
