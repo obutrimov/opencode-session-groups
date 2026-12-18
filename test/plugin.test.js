@@ -26,6 +26,7 @@ function createUi() {
     return {
         row: (props, children) => makeNode("row", props, children),
         col: (props, children) => makeNode("col", props, children),
+        box: (props, children) => makeNode("box", props, children),
         text: (content, props) => makeNode("text", Object.assign({}, props, { content })),
         icon: (name, props) => makeNode("icon", Object.assign({}, props, { name })),
         iconButton: (props) => makeNode("icon-button", props),
@@ -301,7 +302,10 @@ function rowLabel(row) {
     if (row.props && row.props.label) return row.props.label;
     const nested = findFirst(
         row,
-        (node) => node.props && node.props.role === "button" && typeof node.props.label === "string"
+        (node) =>
+            node.props &&
+            (node.props.role === "group" || node.props.role === "button") &&
+            typeof node.props.label === "string"
     );
     return nested ? nested.props.label : "";
 }
@@ -323,11 +327,15 @@ function groupRows(tree) {
                 row,
                 (node) =>
                     node.props &&
-                    node.props.role === "button" &&
+                    node.props.role === "group" &&
                     /, \d+ sessions?$/.test(node.props.label || "")
             )
         )
         .filter(Boolean);
+}
+
+function groupToggle(row) {
+    return findFirst(row, (node) => node.props && node.props.role === "button" && typeof node.props.onPress === "function");
 }
 
 test("manifest and icon assets match the plugin contract", () => {
@@ -412,7 +420,7 @@ test("expands and collapses groups and remembers the state", async () => {
     assert.equal(findFirst(groupRows(tree)[0], (node) => node.type === "icon").props.name, "chevron-down");
     assert.ok(labels.includes("Cloud A — alpha — cloud"));
 
-    groupRows(tree)[0].props.onPress();
+    groupToggle(groupRows(tree)[0]).props.onPress();
     assert.equal(env.storeValue.collapsedServers.cloud, true);
     tree = env.renderSidebar();
     labels = rowLabels(tree);
@@ -421,7 +429,7 @@ test("expands and collapses groups and remembers the state", async () => {
     assert.ok(!labels.some((label) => label.includes("Cloud A")));
     assert.ok(labels.includes("Studio B — beta — studio"));
 
-    groupRows(tree)[0].props.onPress();
+    groupToggle(groupRows(tree)[0]).props.onPress();
     assert.equal(env.storeValue.collapsedServers.cloud, false);
     tree = env.renderSidebar();
     assert.ok(rowLabels(tree).includes("Cloud A — alpha — cloud"));
@@ -487,7 +495,7 @@ test("menu toggles latest-first sorting and project grouping", async () => {
     assert.ok(labels.indexOf("web-mcp-demo, 3 sessions") < labels.indexOf("Cloud web — cloud-web · master — cloud"));
 
     const webGroup = groupRows(tree).find((row) => row.props.label === "web-mcp-demo, 3 sessions");
-    webGroup.props.onPress();
+    groupToggle(webGroup).props.onPress();
     assert.equal(env.storeValue.collapsedProjects["p-web"], true);
     assert.equal(env.storeValue.collapsedServers.cloud, undefined);
     tree = env.renderSidebar();

@@ -668,9 +668,8 @@ module.exports = plugin.defineWindow((ctx) => {
                                 ui.row(
                                     {
                                         key: `${row.key}:row`,
-                                        role: "button",
+                                        role: "group",
                                         label: `${row.label}, ${countLabel(row.count)}`,
-                                        help: row.collapsed ? `Show ${row.label} sessions` : `Hide ${row.label} sessions`,
                                         w: "full",
                                         h: 28,
                                         px: 6,
@@ -679,15 +678,32 @@ module.exports = plugin.defineWindow((ctx) => {
                                         radius: 4,
                                         hover: "surface-hover",
                                         press: "surface-press",
-                                        onPress: view.Handler(() => toggleGroup(row.groupKey, row.groupByProject)),
                                     },
                                     [
-                                        ui.icon(row.collapsed ? "chevron-right" : "chevron-down", {
-                                            key: `${row.key}:chevron`,
-                                            size: 12,
-                                            color: "icon-weak",
-                                            shrink: true,
-                                        }),
+                                        ui.box(
+                                            {
+                                                key: `${row.key}:toggle`,
+                                                role: "button",
+                                                label: row.collapsed ? `Show ${row.label} sessions` : `Hide ${row.label} sessions`,
+                                                help: row.collapsed ? `Show ${row.label} sessions` : `Hide ${row.label} sessions`,
+                                                w: 20,
+                                                h: 20,
+                                                center: true,
+                                                radius: 4,
+                                                focusable: true,
+                                                hover: "surface-hover",
+                                                press: "surface-press",
+                                                onPress: view.Handler(() => toggleGroup(row.groupKey, row.groupByProject)),
+                                            },
+                                            [
+                                                ui.icon(row.collapsed ? "chevron-right" : "chevron-down", {
+                                                    key: `${row.key}:chevron`,
+                                                    size: 12,
+                                                    color: "icon-weak",
+                                                    shrink: true,
+                                                }),
+                                            ]
+                                        ),
                                         ui.text(row.label, {
                                             size: 13,
                                             weight: "medium",
