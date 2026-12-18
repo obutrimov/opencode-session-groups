@@ -6,7 +6,7 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 
 - Groups sessions by server, or by project via the header menu. Project names resolve from `/api/project` with directory fallbacks; global and missing project ids stay scoped by server and directory.
 - Pins sessions at the top under **Sessions**, above unread sessions and groups, keeping them pinned when active or routed; pinned sessions show their server badge and stay unread if also unread.
-- Renders unread sessions at the top under **Sessions**, ungrouped like an inbox, with an accent dot and a divider before the first group.
+- Renders unread sessions at the top under **Sessions**, ungrouped like an inbox, with an accent dot and a divider before the first group. A session that finishes while it is the open session stays read, so it does not jump above the top group; opening a session also clears its unread flag.
 - Sorts sessions by latest activity first, or oldest first via the header menu.
 - Expands and collapses groups; collapsed state is remembered separately for server and project groupings. Collapsing a group resets its paging limit.
 - Shows six sessions per expanded group with a **Show more** row that reveals the next six; group context menus also offer **Show fewer**.
