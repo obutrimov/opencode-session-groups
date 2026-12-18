@@ -261,6 +261,86 @@ test("pins sessions above unread and groups, preserves flags, and versions pinne
     assert.notEqual(unpinned.rows[0].session.id, "pin-new");
 });
 
+test("chooses each server group's default directory from its most recently active session with one", () => {
+    const sessions = [
+        { id: "old", serverId: "studio", directory: "/repo/old", title: "Old", updated: 100, version: 1, status: "idle" },
+        {
+            id: "new",
+            serverId: "studio",
+            directory: "/repo/new",
+            title: "New via usageCreated",
+            updated: 0,
+            usageCreated: 600,
+            created: 50,
+            version: 1,
+            status: "idle",
+        },
+        { id: "nodir", serverId: "studio", directory: "", title: "No dir", updated: 900, version: 1, status: "idle" },
+        { id: "cloud-nodir", serverId: "cloud", directory: "", title: "Cloud no dir", updated: 500, version: 1, status: "idle" },
+    ];
+    const build = (uiState) =>
+        model.buildRowModel({
+            sessions,
+            servers: [
+                { key: "studio", name: "studio", state: "ready" },
+                { key: "cloud", name: "cloud", state: "ready" },
+            ],
+            routed: null,
+            uiState,
+            unreadByServer: {},
+            projectNames: {},
+            branchFor: () => "",
+        });
+    const baseUi = {
+        groupByProject: false,
+        latestFirst: true,
+        serverOrder: [],
+        projectOrder: [],
+        collapsedServers: {},
+        collapsedProjects: {},
+        visibleServers: {},
+        visibleProjects: {},
+    };
+
+    for (const latestFirst of [true, false]) {
+        const result = build(Object.assign({}, baseUi, { latestFirst }));
+        const groups = result.rows.filter((row) => row.kind === "group");
+        const studio = groups.find((row) => row.groupKey === "studio");
+        const cloud = groups.find((row) => row.groupKey === "cloud");
+        assert.equal(studio.defaultDirectory, "/repo/new");
+        assert.equal(cloud.defaultDirectory, "");
+    }
+
+    const projectResult = build(
+        Object.assign({}, baseUi, { groupByProject: true, latestFirst: true })
+    );
+    const projectGroups = projectResult.rows.filter((row) => row.kind === "group");
+    assert.ok(projectGroups.length > 0);
+    for (const row of projectGroups) {
+        assert.equal(row.defaultDirectory, "");
+    }
+
+    const changedSessions = sessions.map((session) =>
+        session.id === "old" ? Object.assign({}, session, { updated: 1000 }) : session
+    );
+    const changed = model.buildRowModel({
+        sessions: changedSessions,
+        servers: [
+            { key: "studio", name: "studio", state: "ready" },
+            { key: "cloud", name: "cloud", state: "ready" },
+        ],
+        routed: null,
+        uiState: baseUi,
+        unreadByServer: {},
+        projectNames: {},
+        branchFor: () => "",
+    });
+    const before = build(baseUi).rows.find((row) => row.kind === "group" && row.groupKey === "studio");
+    const after = changed.rows.find((row) => row.kind === "group" && row.groupKey === "studio");
+    assert.equal(after.defaultDirectory, "/repo/old");
+    assert.notEqual(after.version, before.version);
+});
+
 test("formats compact relative activity ages", () => {
     const now = 1_000_000_000_000;
     for (const bad of [0, null, undefined, -1, NaN, Infinity, -Infinity]) {

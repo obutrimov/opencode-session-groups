@@ -10,6 +10,7 @@ const ui = require("@opencode/ui");
 const model = require("./model");
 const stateModule = require("./state");
 const { createLoaders } = require("./loaders");
+const i18n = require("./i18n");
 
 function resolveTask() {
     return typeof task !== "undefined" ? task : globalThis.task;
@@ -104,6 +105,21 @@ module.exports = plugin.defineWindow((ctx) => {
     const Dialog = getServiceSafe("Dialog");
     const Toast = getServiceSafe("Toast");
     const Layout = getServiceSafe("Layout");
+    const I18n = getServiceSafe("I18n");
+
+    i18n.configure(I18n);
+    const localeChanged = ctx.CreateSignal();
+    if (I18n && I18n.Changed && typeof I18n.Changed.Connect === "function") {
+        I18n.Changed.Connect((info) => {
+            i18n.setLocale(info && info.id);
+            localeChanged.Fire();
+        });
+    }
+
+    function t(key, args) {
+        return i18n.t(key, args);
+    }
+
 
     const taskApi = resolveTask();
     const runtime = createRuntime(taskApi);
@@ -168,19 +184,19 @@ module.exports = plugin.defineWindow((ctx) => {
     if (typeof ctx.AddSetting === "function") {
         ctx.AddSetting({
             id: "status-position",
-            title: "Status indicator position",
-            description: "Show session status indicators on the right, on the left, or not at all.",
+            title: t("settings.status.title"),
+            description: t("settings.status.description"),
             keywords: "status indicator working finished unread position",
             render: (view) => {
                 const current = stateValue();
                 return ui.select({
                     key: "session-groups-status-position",
-                    label: "Status indicator position",
+                    label: t("settings.status.title"),
                     value: current.statusSide,
                     options: [
-                        { value: "right", label: "Right" },
-                        { value: "left", label: "Left" },
-                        { value: "disabled", label: "Disabled" },
+                        { value: "right", label: t("settings.status.right") },
+                        { value: "left", label: t("settings.status.left") },
+                        { value: "disabled", label: t("settings.status.disabled") },
                     ],
                     onChange: view.Handler((event) => {
                         if (!event || typeof event.value !== "string") return;
@@ -242,7 +258,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function showDeleteError(detail) {
         if (Toast && typeof Toast.Error === "function") {
-            Toast.Error("Failed to delete session", detail || "Try again.");
+            Toast.Error(t("session.delete.failed"), detail || t("common.tryAgain"));
         }
     }
 
@@ -275,10 +291,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 let confirmed = false;
                 try {
                     confirmed = await Dialog.ConfirmAsync({
-                        title: "Delete session?",
-                        body: `Delete "${row.title || model.sessionTitle(session)}"? This cannot be undone.`,
-                        confirmLabel: "Delete",
-                        cancelLabel: "Cancel",
+                        title: t("session.delete.title"),
+                        body: t("session.delete.body", { title: row.title || model.sessionTitle(session) }),
+                        confirmLabel: t("common.delete"),
+                        cancelLabel: t("common.cancel"),
                         destructive: true,
                     });
                 } catch (err) {
@@ -290,7 +306,7 @@ module.exports = plugin.defineWindow((ctx) => {
             deletingSessions[sessionKey] = true;
             deletionsChanged.Fire();
             let ok = false;
-            let detail = "Try again.";
+            let detail = t("common.tryAgain");
             try {
                 const res = await Server.RequestAsync(
                     "DELETE",
@@ -301,10 +317,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (res && res.ok) {
                     ok = true;
                 } else if (res && res.status) {
-                    detail = `Server returned ${res.status}`;
+                    detail = t("common.serverReturned", { status: res.status });
                 }
             } catch (err) {
-                detail = err && err.message ? String(err.message) : "Try again.";
+                detail = err && err.message ? String(err.message) : t("common.tryAgain");
             }
             delete deletingSessions[sessionKey];
             if (runtime.isDisposed()) return ok;
@@ -368,7 +384,7 @@ module.exports = plugin.defineWindow((ctx) => {
         archivedSessions[sessionKey] = true;
         archiveChanged.Fire();
         let ok = false;
-        let detail = "Try again.";
+        let detail = t("common.tryAgain");
         try {
             const res = await Server.RequestAsync(
                 "PATCH",
@@ -379,10 +395,10 @@ module.exports = plugin.defineWindow((ctx) => {
             if (res && res.ok) {
                 ok = true;
             } else if (res && res.status) {
-                detail = `Server returned ${res.status}`;
+                detail = t("common.serverReturned", { status: res.status });
             }
         } catch (err) {
-            detail = err && err.message ? String(err.message) : "Try again.";
+            detail = err && err.message ? String(err.message) : t("common.tryAgain");
         }
         delete archivingSessions[sessionKey];
         delete archiveGuards[sessionKey];
@@ -395,7 +411,7 @@ module.exports = plugin.defineWindow((ctx) => {
         delete archivedSessions[sessionKey];
         archiveChanged.Fire();
         if (Toast && typeof Toast.Error === "function") {
-            Toast.Error("Failed to archive session", detail);
+            Toast.Error(t("session.archive.failed"), detail);
         }
         return false;
     }
@@ -406,10 +422,10 @@ module.exports = plugin.defineWindow((ctx) => {
         let answer;
         try {
             answer = await Dialog.PromptAsync({
-                title: "Rename session",
+                title: t("session.rename.action"),
                 initial: row.title,
-                confirmLabel: "Rename",
-                cancelLabel: "Cancel",
+                confirmLabel: t("common.rename"),
+                cancelLabel: t("common.cancel"),
             });
         } catch (err) {
             return false;
@@ -423,7 +439,7 @@ module.exports = plugin.defineWindow((ctx) => {
         titleOverrides[sessionKey] = title;
         renameChanged.Fire();
         let ok = false;
-        let detail = "Try again.";
+        let detail = t("common.tryAgain");
         try {
             const res = await Server.RequestAsync(
                 "PATCH",
@@ -434,17 +450,17 @@ module.exports = plugin.defineWindow((ctx) => {
             if (res && res.ok) {
                 ok = true;
             } else if (res && res.status) {
-                detail = `Server returned ${res.status}`;
+                detail = t("common.serverReturned", { status: res.status });
             }
         } catch (err) {
-            detail = err && err.message ? String(err.message) : "Try again.";
+            detail = err && err.message ? String(err.message) : t("common.tryAgain");
         }
         if (runtime.isDisposed()) return ok;
         if (!ok) {
             delete titleOverrides[sessionKey];
             renameChanged.Fire();
             if (Toast && typeof Toast.Error === "function") {
-                Toast.Error("Failed to rename session", detail);
+                Toast.Error(t("session.rename.failed"), detail);
             }
         }
         return ok;
@@ -479,24 +495,24 @@ module.exports = plugin.defineWindow((ctx) => {
     if (typeof ctx.AddCommand === "function") {
         ctx.AddCommand({
             id: "toggle-group-by-project",
-            title: "Session groups: Toggle group by project",
-            description: "Switch between server groups and project groups",
+            title: t("commands.toggleGrouping.title"),
+            description: t("commands.toggleGrouping.description"),
             run: () => {
                 stateModule.toggleGroupByProject(state);
             },
         });
         ctx.AddCommand({
             id: "toggle-latest-first",
-            title: "Session groups: Toggle latest first",
-            description: "Sort sessions newest or oldest first",
+            title: t("commands.toggleLatest.title"),
+            description: t("commands.toggleLatest.description"),
             run: () => {
                 stateModule.toggleLatestFirst(state);
             },
         });
         ctx.AddCommand({
             id: "collapse-all-groups",
-            title: "Session groups: Collapse all groups",
-            description: "Collapse every group in the current grouping",
+            title: t("commands.collapseAll.title"),
+            description: t("commands.collapseAll.description"),
             run: () => {
                 const value = stateValue();
                 const keys = currentGroupKeys(value.groupByProject);
@@ -505,8 +521,8 @@ module.exports = plugin.defineWindow((ctx) => {
         });
         ctx.AddCommand({
             id: "expand-all-groups",
-            title: "Session groups: Expand all groups",
-            description: "Expand every group in the current grouping",
+            title: t("commands.expandAll.title"),
+            description: t("commands.expandAll.description"),
             run: () => {
                 const value = stateValue();
                 stateModule.expandAllGroups(state, value.groupByProject);
@@ -552,6 +568,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 })
                 .join("|");
             const stateVersion = storeVersion();
+            const locale = i18n.locale();
             const layoutHeight = model.resolveListHeight(parsedOptions, rightHeight);
             const version = [
                 stateVersion,
@@ -559,7 +576,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 sessionDigest,
                 `r:${routedKey}:${routed ? routed.version || "" : ""}`,
                 `t:${themeKey}`,
-                `h:${layoutHeight}:${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}:${deletionsChanged.Version()}:${archiveChanged.Version()}:${renameChanged.Version()}:${hoverChanged.Version()}`,
+                `h:${layoutHeight}:${rightHeight}:${layoutChanged.Version()}:${branchesChanged.Version()}:${projectsChanged.Version()}:${unreadChanged.Version()}:${deletionsChanged.Version()}:${archiveChanged.Version()}:${renameChanged.Version()}:${hoverChanged.Version()}:l:${locale}:${localeChanged.Version()}`,
             ].join("#");
 
             return view.Memo("session-groups-section", version, () => {
@@ -601,6 +618,18 @@ module.exports = plugin.defineWindow((ctx) => {
                     });
                 }
 
+                function newSessionOnServer(row) {
+                    const spec = { server: row.groupKey, focus: true };
+                    if (row.defaultDirectory) spec.directory = row.defaultDirectory;
+                    Tabs.Open(spec);
+                }
+
+                function newSessionForRow(row) {
+                    const spec = { server: row.serverKey, focus: true };
+                    if (row.session && row.session.directory) spec.directory = row.session.directory;
+                    Tabs.Open(spec);
+                }
+
                 function copyText(text) {
                     if (!text) return;
                     if (System && typeof System.CopyText === "function") System.CopyText(text);
@@ -619,31 +648,31 @@ module.exports = plugin.defineWindow((ctx) => {
 
                 async function handleSessionContextMenu(row, event) {
                     const copyItems = [
-                        { id: "copy-session-id", title: "Session ID" },
-                        { id: "copy-session-title", title: "Session title" },
+                        { id: "copy-session-id", title: t("session.copy.sessionId") },
+                        { id: "copy-session-title", title: t("session.copy.title") },
                     ];
                     if (row.session.projectId) {
-                        copyItems.push({ id: "copy-project-id", title: "Project ID" });
+                        copyItems.push({ id: "copy-project-id", title: t("session.copy.projectId") });
                     }
                     if (row.session.directory) {
-                        copyItems.push({ id: "copy-directory", title: "Directory" });
+                        copyItems.push({ id: "copy-directory", title: t("session.copy.directoryItem") });
                     }
                     const items = [
                         {
                             id: "toggle-pin",
-                            title: row.pinned ? "Unpin session" : "Pin session",
+                            title: row.pinned ? t("session.unpin.action") : t("session.pin.action"),
                         },
                         {
                             id: "rename-session",
-                            title: "Rename session",
+                            title: t("session.rename.action"),
                             enabled: Boolean(Dialog && typeof Dialog.PromptAsync === "function"),
                         },
-                        { id: "copy", title: "Copy", children: copyItems },
-                        { id: "archive-session", title: "Archive session" },
+                        { id: "copy", title: t("session.copy.menu"), children: copyItems },
+                        { id: "archive-session", title: t("session.archive.action") },
                         { kind: "separator" },
-                        { id: "delete-session", title: "Delete session", danger: true },
+                        { id: "delete-session", title: t("session.delete.action"), danger: true },
                     ];
-                    const picked = await openContextMenu(event, "Session actions", items);
+                    const picked = await openContextMenu(event, t("session.menu.label"), items);
                     if (!picked) return;
                     if (picked === "toggle-pin") {
                         stateModule.togglePinSession(state, row.serverKey, row.session.id);
@@ -673,20 +702,20 @@ module.exports = plugin.defineWindow((ctx) => {
                     const items = [
                         {
                             id: "toggle",
-                            title: row.collapsed ? "Expand group" : "Collapse group",
+                            title: row.collapsed ? t("group.expand") : t("group.collapse"),
                         },
                     ];
-                    if (index > 0) items.push({ id: "move-up", title: "Move up" });
+                    if (index > 0) items.push({ id: "move-up", title: t("group.moveUp") });
                     if (index !== -1 && index < order.length - 1) {
-                        items.push({ id: "move-down", title: "Move down" });
+                        items.push({ id: "move-down", title: t("group.moveDown") });
                     }
                     if (row.canShowFewer) {
-                        items.push({ id: "show-fewer", title: "Show fewer" });
+                        items.push({ id: "show-fewer", title: t("group.showFewer") });
                     }
-                    items.push({ id: "collapse-all", title: "Collapse all groups" });
-                    items.push({ id: "expand-all", title: "Expand all groups" });
+                    items.push({ id: "collapse-all", title: t("group.collapseAll") });
+                    items.push({ id: "expand-all", title: t("group.expandAll") });
                     if (hasCustomOrder) {
-                        items.push({ id: "reset-order", title: "Reset group order" });
+                        items.push({ id: "reset-order", title: t("group.resetOrder") });
                     }
                     return { items, index };
                 }
@@ -861,22 +890,22 @@ module.exports = plugin.defineWindow((ctx) => {
                 async function handleGroupContextMenu(row, event) {
                     const group = groupMenuItems(row);
                     let items = group.items;
-                    let label = "Group actions";
+                    let label = t("group.menu.label");
                     if (row.groupByProject) {
                         const projectItems = [];
                         if (row.directory) {
-                            projectItems.push({ id: "new-session", title: "New session" });
+                            projectItems.push({ id: "new-session", title: t("project.new") });
                         }
                         if (row.projectId) {
                             projectItems.push({
                                 id: "copy-project-id",
-                                title: "Copy project ID",
+                                title: t("project.copyId"),
                             });
                         }
                         if (row.directory) {
                             projectItems.push({
                                 id: "copy-directory",
-                                title: "Copy directory",
+                                title: t("project.copyDirectory"),
                             });
                             if (
                                 System &&
@@ -885,14 +914,14 @@ module.exports = plugin.defineWindow((ctx) => {
                             ) {
                                 projectItems.push({
                                     id: "reveal-directory",
-                                    title: "Reveal in file manager",
+                                    title: t("project.reveal"),
                                 });
                             }
                         }
                         if (projectItems.length > 0) {
                             projectItems.push({ kind: "separator" });
                             items = projectItems.concat(items);
-                            label = "Project actions";
+                            label = t("project.menu.label");
                         }
                     }
                     const picked = await openContextMenu(event, label, items);
@@ -922,8 +951,8 @@ module.exports = plugin.defineWindow((ctx) => {
                         return ui.loader({
                             key,
                             size: 14,
-                            label: "Working",
-                            help: "Working",
+                            label: t("session.status.working"),
+                            help: t("session.status.working"),
                         });
                     }
                     if (row.status.kind === "waiting-permission") {
@@ -935,8 +964,8 @@ module.exports = plugin.defineWindow((ctx) => {
                             fill: "status-warning",
                             shrink: true,
                             role: "status",
-                            label: "Needs approval",
-                            help: "Needs approval",
+                            label: t("session.status.needsApproval"),
+                            help: t("session.status.needsApproval"),
                         });
                     }
                     if (row.status.kind === "waiting-question") {
@@ -948,8 +977,8 @@ module.exports = plugin.defineWindow((ctx) => {
                             fill: "status-info",
                             shrink: true,
                             role: "status",
-                            label: "Question",
-                            help: "Question",
+                            label: t("session.status.question"),
+                            help: t("session.status.question"),
                         });
                     }
                     if (row.status.kind === "error") {
@@ -961,8 +990,8 @@ module.exports = plugin.defineWindow((ctx) => {
                             fill: "status-danger",
                             shrink: true,
                             role: "status",
-                            label: "Failed",
-                            help: "Failed",
+                            label: t("session.status.failed"),
+                            help: t("session.status.failed"),
                         });
                     }
                     if (row.unread) {
@@ -974,8 +1003,8 @@ module.exports = plugin.defineWindow((ctx) => {
                             fill: "accent",
                             shrink: true,
                             role: "status",
-                            label: "Unread",
-                            help: "Unread",
+                            label: t("session.unread"),
+                            help: t("session.unread"),
                         });
                     }
                     return ui.box(
@@ -986,8 +1015,8 @@ module.exports = plugin.defineWindow((ctx) => {
                             center: true,
                             shrink: true,
                             role: "status",
-                            label: "Finished",
-                            help: "Finished",
+                            label: t("session.status.finished"),
+                            help: t("session.status.finished"),
                         },
                         [
                             ui.icon("circle-check", {
@@ -1019,8 +1048,8 @@ module.exports = plugin.defineWindow((ctx) => {
                                 h: 6,
                                 radius: 3,
                                 fill: "accent",
-                                label: "Unread",
-                                help: "Unread",
+                                label: t("session.unread"),
+                                help: t("session.unread"),
                             })
                         );
                     }
@@ -1153,12 +1182,12 @@ module.exports = plugin.defineWindow((ctx) => {
                     if (metaText) labelParts.push(metaText);
                     if (status.text) labelParts.push(status.text);
                     labelParts.push(row.serverLabel);
-                    if (row.pinned) labelParts.push("pinned");
+                    if (row.pinned) labelParts.push(t("session.pinned"));
 
                     const actionChildren = [];
                     if (status.running && !row.hovered && !statusEnabled) {
                         actionChildren.push(
-                            ui.loader({ key: `${row.key}:loader`, size: 12, help: "Running" })
+                            ui.loader({ key: `${row.key}:loader`, size: 12, help: t("session.running") })
                         );
                     }
                     actionChildren.push(
@@ -1166,8 +1195,8 @@ module.exports = plugin.defineWindow((ctx) => {
                             {
                                 key: `${row.key}:delete`,
                                 role: "button",
-                                label: `Delete ${row.title}`,
-                                help: "Delete session",
+                                label: t("session.delete.label", { title: row.title }),
+                                help: t("session.delete.action"),
                                 pin: { top: 0, left: 0 },
                                 w: 18,
                                 h: 18,
@@ -1208,13 +1237,41 @@ module.exports = plugin.defineWindow((ctx) => {
                         ui.row(
                             {
                                 key: `${row.key}:actions`,
-                                w: 38,
+                                w: 58,
                                 h: 18,
                                 gap: 2,
                                 align: "center",
                                 shrink: false,
                             },
                             [
+                                ui.box(
+                                    {
+                                        key: `${row.key}:new-session`,
+                                        role: "button",
+                                        w: 18,
+                                        h: 18,
+                                        center: true,
+                                        radius: 4,
+                                        focusable: true,
+                                        hover: "surface-hover",
+                                        press: "surface-press",
+                                        revealOnHover: true,
+                                        label: row.worktree
+                                            ? t("session.new.inWorktree", { worktree: row.worktree })
+                                            : t("session.new.onServer", { server: row.serverLabel }),
+                                        help: row.worktree
+                                            ? t("session.new.inWorktree", { worktree: row.worktree })
+                                            : t("session.new.onServer", { server: row.serverLabel }),
+                                        onPress: view.Handler(() => newSessionForRow(row)),
+                                    },
+                                    [
+                                        ui.icon(pluginIcon("plus"), {
+                                            key: `${row.key}:new-session-icon`,
+                                            size: 12,
+                                            color: "icon-weak",
+                                        }),
+                                    ]
+                                ),
                                 ui.box(
                                     {
                                         key: `${row.key}:pin`,
@@ -1228,9 +1285,9 @@ module.exports = plugin.defineWindow((ctx) => {
                                         press: "surface-press",
                                         revealOnHover: row.pinned ? undefined : true,
                                         label: row.pinned
-                                            ? `Unpin ${row.title}`
-                                            : `Pin ${row.title}`,
-                                        help: row.pinned ? "Unpin session" : "Pin session",
+                                            ? t("session.unpin.label", { title: row.title })
+                                            : t("session.pin.label", { title: row.title }),
+                                        help: row.pinned ? t("session.unpin.action") : t("session.pin.action"),
                                         onPress: view.Handler(() =>
                                             stateModule.togglePinSession(
                                                 state,
@@ -1335,8 +1392,118 @@ module.exports = plugin.defineWindow((ctx) => {
                         ? "session-groups-project"
                         : "session-groups-server";
                     const toggleLabel = row.collapsed
-                        ? `Show ${row.label} sessions`
-                        : `Hide ${row.label} sessions`;
+                        ? t("session.show", { label: row.label })
+                        : t("session.hide", { label: row.label });
+                    const headerChildren = [
+                        ui.box(
+                            {
+                                key: `${row.key}:toggle`,
+                                role: "button",
+                                label: toggleLabel,
+                                help: toggleLabel,
+                                w: 20,
+                                h: 20,
+                                center: true,
+                                radius: 4,
+                                focusable: true,
+                                hover: "surface-hover",
+                                press: "surface-press",
+                                onPress: view.Handler(() =>
+                                    stateModule.toggleGroup(
+                                        state,
+                                        row.groupKey,
+                                        row.groupByProject
+                                    )
+                                ),
+                            },
+                            [
+                                ui.icon(
+                                    pluginIcon(
+                                        row.collapsed ? "chevron-right" : "chevron-down"
+                                    ),
+                                    {
+                                        key: `${row.key}:chevron`,
+                                        size: 12,
+                                        color: "icon-weak",
+                                        shrink: true,
+                                    }
+                                ),
+                            ]
+                        ),
+                        ui.text(row.label, {
+                            size: 13,
+                            weight: "medium",
+                            color: "text-weak",
+                            noWrap: true,
+                            truncate: true,
+                            shrink: true,
+                            grow: 1,
+                            minW: 0,
+                        }),
+                    ];
+                    const actionChildren = [];
+                    if (!row.groupByProject) {
+                        actionChildren.push(
+                            ui.box(
+                                {
+                                    key: `${row.key}:new-session`,
+                                    role: "button",
+                                    label: t("session.new.onServer", { server: row.label }),
+                                    help: t("session.new.onServer", { server: row.label }),
+                                    w: 18,
+                                    h: 18,
+                                    center: true,
+                                    pb: 1,
+                                    radius: 4,
+                                    focusable: true,
+                                    hover: "surface-hover",
+                                    press: "surface-press",
+                                    onPress: view.Handler(() => newSessionOnServer(row)),
+                                },
+                                [
+                                    ui.icon(pluginIcon("plus"), {
+                                        key: `${row.key}:new-session-icon`,
+                                        size: 12,
+                                        color: "icon-weak",
+                                    }),
+                                ]
+                            )
+                        );
+                    }
+                    actionChildren.push(
+                        ui.row(
+                            {
+                                key: `${row.key}:count`,
+                                minW: 18,
+                                h: 18,
+                                pt: 2,
+                                pr: 2,
+                                justify: "end",
+                                align: "center",
+                                shrink: false,
+                            },
+                            [
+                                ui.text(String(row.count), {
+                                    size: 11,
+                                    color: "text-faint",
+                                    noWrap: true,
+                                    tabular: true,
+                                    textAlign: "end",
+                                }),
+                            ]
+                        )
+                    );
+                    headerChildren.push(
+                        ui.row(
+                            {
+                                key: `${row.key}:actions`,
+                                gap: 2,
+                                align: "center",
+                                shrink: false,
+                            },
+                            actionChildren
+                        )
+                    );
                     return ui.dropZone(
                         {
                             key: row.key,
@@ -1377,7 +1544,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                                 {
                                                     key: `${row.key}:row`,
                                                     role: "group",
-                                                    label: `${row.label}, ${model.countLabel(row.count)}`,
+                                                    label: t("group.label", { label: row.label, count: model.countLabel(row.count) }),
                                                     w: "full",
                                                     h: 28,
                                                     px: 6,
@@ -1385,60 +1552,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                                     align: "center",
                                                     radius: 4,
                                                 },
-                                                [
-                                                    ui.box(
-                                                        {
-                                                            key: `${row.key}:toggle`,
-                                                            role: "button",
-                                                            label: toggleLabel,
-                                                            help: toggleLabel,
-                                                            w: 20,
-                                                            h: 20,
-                                                            center: true,
-                                                            radius: 4,
-                                                            focusable: true,
-                                                            hover: "surface-hover",
-                                                            press: "surface-press",
-                                                            onPress: view.Handler(() =>
-                                                                stateModule.toggleGroup(
-                                                                    state,
-                                                                    row.groupKey,
-                                                                    row.groupByProject
-                                                                )
-                                                            ),
-                                                        },
-                                                        [
-                                                            ui.icon(
-                                                                pluginIcon(
-                                                                    row.collapsed
-                                                                        ? "chevron-right"
-                                                                        : "chevron-down"
-                                                                ),
-                                                                {
-                                                                    key: `${row.key}:chevron`,
-                                                                    size: 12,
-                                                                    color: "icon-weak",
-                                                                    shrink: true,
-                                                                }
-                                                            ),
-                                                        ]
-                                                    ),
-                                                    ui.text(row.label, {
-                                                        size: 13,
-                                                        weight: "medium",
-                                                        color: "text-weak",
-                                                        noWrap: true,
-                                                        truncate: true,
-                                                        shrink: true,
-                                                        grow: 1,
-                                                        minW: 0,
-                                                    }),
-                                                    ui.text(String(row.count), {
-                                                        size: 11,
-                                                        color: "text-faint",
-                                                        noWrap: true,
-                                                    }),
-                                                ]
+                                                headerChildren
                                             ),
                                         ]
                                     ),
@@ -1453,8 +1567,8 @@ module.exports = plugin.defineWindow((ctx) => {
                         {
                             key: row.key,
                             role: "button",
-                            label: `Show more, ${row.remaining} remaining`,
-                            help: "Show more sessions",
+                            label: t("session.showMoreRemaining", { remaining: row.remaining }),
+                            help: t("session.showMoreHelp"),
                             w: "full",
                             h: 28,
                             px: 6,
@@ -1469,7 +1583,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             ),
                         },
                         [
-                            ui.text("Show more", {
+                            ui.text(t("session.showMore"), {
                                 key: `${row.key}:label`,
                                 size: 12,
                                 weight: "medium",
@@ -1507,7 +1621,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             color: "icon-weak",
                             shrink: true,
                         }),
-                        ui.text("Sessions", {
+                        ui.text(t("app.title"), {
                             key: "session-groups-title",
                             size: 13,
                             weight: "medium",
@@ -1519,8 +1633,8 @@ module.exports = plugin.defineWindow((ctx) => {
                         ui.iconButton({
                             key: "session-groups-menu",
                             icon: pluginIcon("menu"),
-                            label: "Session options",
-                            help: "Options",
+                            label: t("menu.sessionOptions"),
+                            help: t("menu.options"),
                             variant: "ghost",
                             size: "small",
                             w: 20,
@@ -1532,18 +1646,18 @@ module.exports = plugin.defineWindow((ctx) => {
                                 try {
                                     picked = await Menu.OpenAsync({
                                         anchorKey: "session-groups-menu",
-                                        label: "Session options",
+                                        label: t("menu.sessionOptions"),
                                         items: [
                                             {
                                                 id: "group-by-project",
-                                                title: "Group by project",
-                                                detail: current.groupByProject ? "On" : "Off",
+                                                title: t("menu.groupByProject"),
+                                                detail: current.groupByProject ? t("common.on") : t("common.off"),
                                                 checked: current.groupByProject,
                                             },
                                             {
                                                 id: "latest-first",
-                                                title: "Latest first",
-                                                detail: current.latestFirst ? "On" : "Off",
+                                                title: t("menu.latestFirst"),
+                                                detail: current.latestFirst ? t("common.on") : t("common.off"),
                                                 checked: current.latestFirst,
                                             },
                                         ],
@@ -1571,7 +1685,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                   gap: 4,
                               },
                               [
-                                  ui.text("No sessions", {
+                                  ui.text(t("app.empty"), {
                                       size: 12,
                                       color: "text-faint",
                                       px: 6,
