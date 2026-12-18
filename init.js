@@ -106,6 +106,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const taskApi = resolveTask();
     const runtime = createRuntime(taskApi);
+    const pluginId = ctx.id || "session-groups";
+    function pluginIcon(name) {
+        return `${pluginId}:${name}`;
+    }
     const layoutChanged = ctx.CreateSignal();
     const branchesChanged = ctx.CreateSignal();
     const projectsChanged = ctx.CreateSignal();
@@ -113,6 +117,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const deletionsChanged = ctx.CreateSignal();
     const hoverChanged = ctx.CreateSignal();
     let hoveredRowKey = "";
+
+    const state = Store.Value("ui", stateModule.defaultState());
 
     const loaders = createLoaders({
         ctx,
@@ -123,6 +129,8 @@ module.exports = plugin.defineWindow((ctx) => {
         branchesChanged,
         projectsChanged,
         unreadChanged,
+        onSessionDeleted: (serverKey, sessionId) =>
+            stateModule.unpinSession(state, serverKey, sessionId),
     });
     loaders.wire();
 
@@ -144,8 +152,6 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     const parsedOptions = model.parseOptions(ctx.options);
-
-    const state = Store.Value("ui", stateModule.defaultState());
 
     function stateValue() {
         return stateModule.stateValue(state);
@@ -246,6 +252,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (ok) {
                 deletedSessions[sessionKey] = true;
                 loaders.removeUnread(serverKey, sessionId);
+                stateModule.unpinSession(state, serverKey, sessionId);
                 deletionsChanged.Fire();
                 return true;
             }
@@ -394,7 +401,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
 
                 async function handleSessionContextMenu(row, event) {
-                    const items = [{ id: "open-background", title: "Open in background" }];
+                    const items = [
+                        { id: "open-background", title: "Open in background" },
+                        {
+                            id: "toggle-pin",
+                            title: row.pinned ? "Unpin session" : "Pin session",
+                        },
+                    ];
                     if (row.session.directory) {
                         items.push({ id: "copy-directory", title: "Copy directory" });
                     }
@@ -404,6 +417,8 @@ module.exports = plugin.defineWindow((ctx) => {
                     if (!picked) return;
                     if (picked === "open-background") {
                         openSession(row, false);
+                    } else if (picked === "toggle-pin") {
+                        stateModule.togglePinSession(state, row.serverKey, row.session.id);
                     } else if (picked === "copy-directory") {
                         copyText(row.session.directory);
                     } else if (picked === "copy-session-id") {
@@ -470,6 +485,141 @@ module.exports = plugin.defineWindow((ctx) => {
                     }
                 }
 
+                function sessionTooltip(row) {
+                    const nowMs =
+                        System && typeof System.Now === "function" ? System.Now() : Date.now();
+                    const age = model.formatRelativeAge(row.activity, nowMs);
+                    const headerChildren = [
+                        ui.text(row.title, {
+                            key: `${row.key}:tip-title`,
+                            size: 13,
+                            weight: "medium",
+                            color: "text-strong",
+                            noWrap: true,
+                            truncate: true,
+                            grow: 1,
+                            shrink: true,
+                        }),
+                    ];
+                    if (age) {
+                        headerChildren.push(
+                            ui.text(age, {
+                                key: `${row.key}:tip-age`,
+                                size: 11,
+                                color: "text-faint",
+                                noWrap: true,
+                                shrink: true,
+                            })
+                        );
+                    }
+
+                    const metaChildren = [];
+
+                    function pushIconMeta(key, icon, iconColor, text) {
+                        metaChildren.push(
+                            ui.row({ key, w: "full", gap: 8, align: "center" }, [
+                                ui.icon(pluginIcon(icon), {
+                                    key: `${key}:icon`,
+                                    size: 13,
+                                    color: iconColor,
+                                    shrink: true,
+                                }),
+                                ui.text(text, {
+                                    key: `${key}:text`,
+                                    size: 12,
+                                    color: "text-weak",
+                                    noWrap: true,
+                                    truncate: true,
+                                    grow: 1,
+                                    shrink: true,
+                                }),
+                            ])
+                        );
+                    }
+
+                    if (row.projectLabel) {
+                        pushIconMeta(
+                            `${row.key}:tip-project`,
+                            "folder",
+                            "icon-weak",
+                            row.projectLabel
+                        );
+                    }
+                    pushIconMeta(`${row.key}:tip-server`, "server", "status-info", row.serverLabel);
+                    if (row.worktree && row.worktree !== row.projectLabel) {
+                        pushIconMeta(
+                            `${row.key}:tip-worktree`,
+                            "worktree",
+                            "icon-weak",
+                            row.worktree
+                        );
+                    }
+                    if (row.branch) {
+                        pushIconMeta(`${row.key}:tip-branch`, "branch", "icon-weak", row.branch);
+                    }
+                    if (row.status.text) {
+                        metaChildren.push(
+                            ui.row(
+                                { key: `${row.key}:tip-status`, w: "full", gap: 8, align: "center" },
+                                [
+                                    ui.box(
+                                        {
+                                            key: `${row.key}:tip-status-slot`,
+                                            w: 13,
+                                            h: 13,
+                                            center: true,
+                                            shrink: true,
+                                        },
+                                        [
+                                            ui.box({
+                                                key: `${row.key}:tip-status-dot`,
+                                                w: 6,
+                                                h: 6,
+                                                radius: 3,
+                                                fill: row.status.fill || "accent",
+                                                shrink: true,
+                                            }),
+                                        ]
+                                    ),
+                                    ui.text(row.status.text, {
+                                        key: `${row.key}:tip-status-text`,
+                                        size: 12,
+                                        color: "text-weak",
+                                        noWrap: true,
+                                        truncate: true,
+                                        grow: 1,
+                                        shrink: true,
+                                    }),
+                                ]
+                            )
+                        );
+                    }
+
+                    return ui.col(
+                        {
+                            key: `${row.key}:tip-card`,
+                            w: 260,
+                            gap: 6,
+                            pad: 4,
+                        },
+                        [
+                            ui.row(
+                                { key: `${row.key}:tip-header`, w: "full", gap: 8, align: "center" },
+                                headerChildren
+                            ),
+                            ui.divider({
+                                key: `${row.key}:tip-div`,
+                                w: "full",
+                                color: "border-weak",
+                            }),
+                            ui.col(
+                                { key: `${row.key}:tip-meta`, w: "full", gap: 6 },
+                                metaChildren
+                            ),
+                        ]
+                    );
+                }
+
                 function sessionRow(row) {
                     const active = row.active;
                     const status = row.status;
@@ -483,7 +633,6 @@ module.exports = plugin.defineWindow((ctx) => {
                                 h: 6,
                                 radius: 3,
                                 fill: "accent",
-                                shrink: true,
                                 label: "Unread",
                                 help: "Unread",
                             })
@@ -499,6 +648,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             truncate: true,
                             shrink: true,
                             grow: 1,
+                            minW: 0,
                         })
                     );
                     if (status.fill) {
@@ -509,7 +659,6 @@ module.exports = plugin.defineWindow((ctx) => {
                                 h: 6,
                                 radius: 3,
                                 fill: status.fill,
-                                shrink: true,
                                 role: "status",
                                 label: status.text,
                                 help: status.text,
@@ -551,6 +700,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 noWrap: true,
                                 truncate: true,
                                 shrink: true,
+                                minW: 0,
                                 maxW: 96,
                             })
                         );
@@ -575,6 +725,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 truncate: true,
                                 shrink: true,
                                 grow: 1,
+                                minW: 0,
                             })
                         );
                     }
@@ -584,6 +735,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             {
                                 key: `${row.key}:line1`,
                                 w: "full",
+                                minW: 0,
                                 h: 18,
                                 gap: 6,
                                 align: "center",
@@ -597,6 +749,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 {
                                     key: `${row.key}:line2`,
                                     w: "full",
+                                    minW: 0,
                                     h: 14,
                                     gap: 4,
                                     align: "center",
@@ -611,9 +764,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     if (metaText) labelParts.push(metaText);
                     if (status.text) labelParts.push(status.text);
                     labelParts.push(row.serverLabel);
-                    const help =
-                        `${row.title}${metaText ? " · " + metaText : ""} on ${row.serverLabel}` +
-                        (status.text ? ` · ${status.text}` : "");
+                    if (row.pinned) labelParts.push("pinned");
 
                     const actionChildren = [];
                     if (status.running && !row.hovered) {
@@ -641,20 +792,110 @@ module.exports = plugin.defineWindow((ctx) => {
                                 onPress: view.Handler(() => deleteSession(row)),
                             },
                             [
-                                ui.icon("trash", {
+                                ui.icon(pluginIcon("trash"), {
                                     key: `${row.key}:delete-icon`,
                                     size: 12,
                                     color: "icon-weak",
-                                    shrink: true,
                                 }),
                             ]
                         )
                     );
 
+                    const rowContainerChildren = [
+                        ui.col(
+                            {
+                                key: row.key,
+                                role: "button",
+                                label: labelParts.join(" — "),
+                                grow: 1,
+                                shrink: true,
+                                minW: 0,
+                                gap: 1,
+                                focusable: true,
+                                onPress: view.Handler(() => openSession(row, true)),
+                                onMiddlePress: view.Handler(() => openSession(row, false)),
+                            },
+                            rowChildren
+                        ),
+                        ui.row(
+                            {
+                                key: `${row.key}:actions`,
+                                w: 38,
+                                h: 18,
+                                gap: 2,
+                                align: "center",
+                                shrink: false,
+                            },
+                            [
+                                ui.box(
+                                    {
+                                        key: `${row.key}:pin`,
+                                        role: "button",
+                                        w: 18,
+                                        h: 18,
+                                        center: true,
+                                        radius: 4,
+                                        focusable: true,
+                                        hover: "surface-hover",
+                                        press: "surface-press",
+                                        revealOnHover: row.pinned ? undefined : true,
+                                        label: row.pinned
+                                            ? `Unpin ${row.title}`
+                                            : `Pin ${row.title}`,
+                                        help: row.pinned ? "Unpin session" : "Pin session",
+                                        onPress: view.Handler(() =>
+                                            stateModule.togglePinSession(
+                                                state,
+                                                row.serverKey,
+                                                row.session.id
+                                            )
+                                        ),
+                                    },
+                                    [
+                                        ui.icon(pluginIcon("pin"), {
+                                            key: `${row.key}:pin-icon`,
+                                            size: 12,
+                                            color: row.pinned ? "accent" : "icon-weak",
+                                        }),
+                                    ]
+                                ),
+                                ui.box(
+                                    {
+                                        key: `${row.key}:action`,
+                                        w: 18,
+                                        h: 18,
+                                        center: true,
+                                    },
+                                    actionChildren
+                                ),
+                            ]
+                        ),
+                    ];
+                    if (typeof ui.tooltip === "function") {
+                        rowContainerChildren.push(
+                            ui.tooltip(
+                                {
+                                    key: `${row.key}:tip`,
+                                    pin: { top: 0, right: 0, bottom: 0 },
+                                    w: 0,
+                                    side: "right",
+                                    align: "start",
+                                    gap: 8,
+                                    open: row.hovered,
+                                },
+                                [
+                                    ui.box({ key: `${row.key}:tip-anchor`, w: 0, h: "full" }),
+                                    sessionTooltip(row),
+                                ]
+                            )
+                        );
+                    }
+
                     return ui.frame(
                         {
                             key: `${row.key}:frame`,
                             w: "full",
+                            minW: 0,
                             onContextMenu: view.Handler((event) =>
                                 handleSessionContextMenu(row, event)
                             ),
@@ -664,6 +905,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 {
                                     key: `${row.key}:row`,
                                     w: "full",
+                                    minW: 0,
                                     py: 3,
                                     px: 6,
                                     gap: 4,
@@ -675,10 +917,18 @@ module.exports = plugin.defineWindow((ctx) => {
                                     onHover: view.Handler((event) => {
                                         const entered = Boolean(event && event.entered);
                                         if (entered) {
-                                            const next = status.running ? row.key : "";
-                                            if (hoveredRowKey !== next) {
-                                                hoveredRowKey = next;
+                                            if (hoveredRowKey !== row.key) {
+                                                hoveredRowKey = row.key;
                                                 hoverChanged.Fire();
+                                            }
+                                            if (
+                                                row.session.projectId &&
+                                                row.session.projectId !== "global"
+                                            ) {
+                                                loaders.ensureProjectForMissing(
+                                                    row.serverKey,
+                                                    row.session.projectId
+                                                );
                                             }
                                         } else if (hoveredRowKey === row.key) {
                                             hoveredRowKey = "";
@@ -686,33 +936,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                         }
                                     }),
                                 },
-                                [
-                                    ui.col(
-                                        {
-                                            key: row.key,
-                                            role: "button",
-                                            label: labelParts.join(" — "),
-                                            help,
-                                            grow: 1,
-                                            shrink: true,
-                                            gap: 1,
-                                            focusable: true,
-                                            onPress: view.Handler(() => openSession(row, true)),
-                                            onMiddlePress: view.Handler(() => openSession(row, false)),
-                                        },
-                                        rowChildren
-                                    ),
-                                    ui.box(
-                                        {
-                                            key: `${row.key}:action`,
-                                            w: 18,
-                                            h: 18,
-                                            center: true,
-                                            shrink: true,
-                                        },
-                                        actionChildren
-                                    ),
-                                ]
+                                rowContainerChildren
                             ),
                         ]
                     );
@@ -797,9 +1021,11 @@ module.exports = plugin.defineWindow((ctx) => {
                                                         },
                                                         [
                                                             ui.icon(
-                                                                row.collapsed
-                                                                    ? "chevron-right"
-                                                                    : "chevron-down",
+                                                                pluginIcon(
+                                                                    row.collapsed
+                                                                        ? "chevron-right"
+                                                                        : "chevron-down"
+                                                                ),
                                                                 {
                                                                     key: `${row.key}:chevron`,
                                                                     size: 12,
@@ -817,6 +1043,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                                         truncate: true,
                                                         shrink: true,
                                                         grow: 1,
+                                                        minW: 0,
                                                     }),
                                                     ui.text(String(row.count), {
                                                         size: 11,
@@ -886,7 +1113,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         align: "center",
                     },
                     [
-                        ui.icon("sessions", {
+                        ui.icon(pluginIcon("sessions"), {
                             key: "session-groups-icon",
                             size: 16,
                             color: "icon-weak",
@@ -903,7 +1130,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         }),
                         ui.iconButton({
                             key: "session-groups-menu",
-                            icon: "menu",
+                            icon: pluginIcon("menu"),
                             label: "Session options",
                             help: "Options",
                             variant: "ghost",

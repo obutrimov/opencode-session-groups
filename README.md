@@ -5,12 +5,14 @@ An OpenCode Desktop sidebar plugin that replaces the built-in session list with 
 ## Features
 
 - Groups sessions by server, or by project via the header menu. Project names resolve from `/api/project` with directory fallbacks; global and missing project ids stay scoped by server and directory.
+- Pins sessions at the top under **Sessions**, above unread sessions and groups, keeping them pinned when active or routed; pinned sessions show their server badge and stay unread if also unread.
 - Renders unread sessions at the top under **Sessions**, ungrouped like an inbox, with an accent dot and a divider before the first group.
 - Sorts sessions by latest activity first, or oldest first via the header menu.
 - Expands and collapses groups; collapsed state is remembered separately for server and project groupings. Collapsing a group resets its paging limit.
 - Shows six sessions per expanded group with a **Show more** row that reveals the next six; group context menus also offer **Show fewer**.
 - Drag group headers up and down to reorder servers or projects; the order is saved and hidden/offline groups are preserved. Dropping `inside` inserts before or after based on drag direction.
 - Shows each session's worktree folder and current git branch, including detached and non-git repositories.
+- Shows a rich hover tooltip to the right of each session row with the title, relative activity age, project, server, worktree, branch, and status.
 - Shows a spinner in the right-side action slot for busy sessions and accessible semantic indicators for `waiting-permission`, `waiting-question`, and `error` statuses.
 - Deletes sessions from a hover trash button (replacing the running spinner while hovered) or the session context menu after confirmation, hides them optimistically, and reports failures with a toast.
 - Highlights the active session and opens/focuses sessions on their own server.
@@ -45,9 +47,9 @@ OpenCode will ask you to enable the local plugin on first load. The plugin reque
 ## Interactions
 
 - **Click a session:** open and focus it on its server.
-- **Hover or focus a session:** reveal the trash button (replacing any running spinner while hovered) to delete the session after confirmation.
+- **Hover or focus a session:** show the rich session tooltip and reveal the pin button before the trash button (replacing any running spinner while hovered) to pin or unpin the session, and delete the session after confirmation.
 - **Middle-click a session:** open it in the background.
-- **Right-click a session:** open in background, copy directory, copy session ID, or delete the session.
+- **Right-click a session:** open in background, pin/unpin, copy directory, copy session ID, or delete the session.
 - **Right-click a group:** expand/collapse, move up/down, show fewer, collapse/expand all, or reset custom order.
 - **Group chevron:** expand or collapse the group from the keyboard or pointer.
 - **Header options button:** toggle group by project and latest-first sorting.
@@ -101,6 +103,6 @@ init.js            Window half: layout probe, slots, commands, and UI rendering
 model.js           Pure formatting, option parsing, grouping, sorting, reordering, and row model
 state.js           Store normalization and immutable state updates
 loaders.js         Branch queue, project resolver, unread tracker, lifecycle and hot-state wiring
-icons/             Plugin SVG icons (chevrons, vertical menu, sessions header, trash)
+icons/             Plugin SVG icons (branch, chevrons, folder, vertical menu, pin, server, sessions header, trash, worktree)
 test/              Node test suite (pure model unit tests and mocked plugin integration tests)
 ```

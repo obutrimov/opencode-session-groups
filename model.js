@@ -25,6 +25,20 @@ function countLabel(count) {
     return `${count} ${count === 1 ? "session" : "sessions"}`;
 }
 
+function formatRelativeAge(timestamp, nowMs) {
+    if (!timestamp || timestamp <= 0 || !Number.isFinite(timestamp) || !Number.isFinite(nowMs)) {
+        return "";
+    }
+    const diffMs = Math.max(0, nowMs - timestamp);
+    if (diffMs < 60000) return "now";
+    if (diffMs < 3600000) return `${Math.floor(diffMs / 60000)}m`;
+    if (diffMs < 86400000) return `${Math.floor(diffMs / 3600000)}h`;
+    if (diffMs < 7 * 86400000) return `${Math.floor(diffMs / 86400000)}d`;
+    if (diffMs < 30 * 86400000) return `${Math.floor(diffMs / (7 * 86400000))}w`;
+    if (diffMs < 365 * 86400000) return `${Math.floor(diffMs / (30 * 86400000))}mo`;
+    return `${Math.floor(diffMs / (365 * 86400000))}y`;
+}
+
 function worktreeName(directory) {
     if (!directory) return "";
     const trimmed = String(directory).replace(/[\\/]+$/, "");
@@ -249,7 +263,9 @@ function sessionRowVersion(row) {
         row.session.busy ? 1 : 0,
         row.session.status || "",
         row.branch,
+        row.projectLabel,
         row.showServer ? 1 : 0,
+        row.pinned ? 1 : 0,
         row.unread ? 1 : 0,
         row.active ? 1 : 0,
         row.deleting ? 1 : 0,
@@ -279,9 +295,11 @@ function buildRowModel(input) {
     }
 
     const routedKey = routed ? `${routed.serverId || "local"}\n${routed.id}` : "";
+    const pinnedMap = uiState.pinnedSessions || {};
 
     const groups = new Map();
     const order = [];
+    const pinnedSessions = [];
     const unreadSessions = [];
     const ensureUnread = new Map();
     const missingProjects = new Map();
@@ -290,11 +308,17 @@ function buildRowModel(input) {
         const session = sessions[i];
         if (!session || !session.id || session.parentId) continue;
         const serverKey = session.serverId || "local";
-        if (deletedSessions[`${serverKey}\n${session.id}`] === true) continue;
+        const sessionKey = `${serverKey}\n${session.id}`;
+        if (deletedSessions[sessionKey] === true) continue;
         ensureUnread.set(serverKey, true);
         const routedHere = routed && (routed.serverId || "local") === serverKey && routed.id === session.id;
         const unreadMap = unreadByServer[serverKey];
-        if (unreadMap && unreadMap[session.id] === true && !routedHere) {
+        const isUnread = Boolean(unreadMap && unreadMap[session.id] === true && !routedHere);
+        if (pinnedMap[sessionKey] === true) {
+            pinnedSessions.push({ session, unread: isUnread });
+            continue;
+        }
+        if (isUnread) {
             unreadSessions.push(session);
             continue;
         }
@@ -334,6 +358,7 @@ function buildRowModel(input) {
 
     const latestFirst = uiState.latestFirst !== false;
     const compare = compareSessions(latestFirst);
+    pinnedSessions.sort((a, b) => compare(a.session, b.session));
     unreadSessions.sort(compare);
     for (let i = 0; i < order.length; i++) {
         groups.get(order[i]).sessions.sort(compare);
@@ -370,7 +395,7 @@ function buildRowModel(input) {
 
     const rows = [];
 
-    function sessionEntry(session, showServer, unread) {
+    function sessionEntry(session, showServer, unread, pinned) {
         const serverKey = session.serverId || "local";
         const directory = session.directory || "";
         const branch = directory ? String(branchFor(serverKey, directory) || "") : "";
@@ -381,6 +406,10 @@ function buildRowModel(input) {
         const rowKey = `session:${serverKey}:${session.id}`;
         const hovered = hoveredRowKey !== "" && hoveredRowKey === rowKey;
         const serverLabel = names[serverKey] || String(serverKey);
+        const projectLabel =
+            session.projectId && session.projectId !== "global"
+                ? projectGroupInfo(serverKey, session, projectNames).label
+                : worktreeName(directory);
         const row = {
             kind: "session",
             key: rowKey,
@@ -388,8 +417,11 @@ function buildRowModel(input) {
             serverKey,
             serverLabel,
             worktree: worktreeName(directory),
+            projectLabel,
+            activity: lastActivity(session),
             branch,
             showServer,
+            pinned: pinned === true,
             unread: unread === true,
             title,
             status,
@@ -401,13 +433,16 @@ function buildRowModel(input) {
         return row;
     }
 
-    for (let i = 0; i < unreadSessions.length; i++) {
-        rows.push(sessionEntry(unreadSessions[i], true, true));
+    for (let i = 0; i < pinnedSessions.length; i++) {
+        rows.push(sessionEntry(pinnedSessions[i].session, true, pinnedSessions[i].unread, true));
     }
-    if (unreadSessions.length > 0 && sortedOrder.length > 0) {
+    for (let i = 0; i < unreadSessions.length; i++) {
+        rows.push(sessionEntry(unreadSessions[i], true, true, false));
+    }
+    if ((pinnedSessions.length > 0 || unreadSessions.length > 0) && sortedOrder.length > 0) {
         rows.push({
             kind: "divider",
-            key: "session-groups-unread-divider",
+            key: "session-groups-top-divider",
             version: "divider",
         });
     }
@@ -446,7 +481,7 @@ function buildRowModel(input) {
         if (!collapsed) {
             const visibleCount = Math.min(group.sessions.length, limit);
             for (let j = 0; j < visibleCount; j++) {
-                rows.push(sessionEntry(group.sessions[j], byProject, false));
+                rows.push(sessionEntry(group.sessions[j], byProject, false, false));
             }
             if (group.sessions.length > visibleCount) {
                 const remaining = group.sessions.length - visibleCount;
@@ -480,6 +515,7 @@ module.exports = {
     sessionTitle,
     lastActivity,
     countLabel,
+    formatRelativeAge,
     worktreeName,
     parseOption,
     parseOptions,

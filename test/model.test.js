@@ -158,3 +158,212 @@ test("builds rows with deterministic duplicate-label ordering and status descrip
     assert.notEqual(deletingRows[0].version, sessionRows[0].version);
     assert.notEqual(deletingRows[1].version, sessionRows[1].version);
 });
+
+test("pins sessions above unread and groups, preserves flags, and versions pinned state", () => {
+    const sessions = [
+        { id: "pin-new", serverId: "studio", directory: "/repo/app", title: "Pinned new", updated: 400, version: 1, status: "idle" },
+        { id: "pin-old", serverId: "cloud", directory: "/repo/cloud", title: "Pinned old", updated: 100, version: 1, status: "idle" },
+        { id: "unread", serverId: "studio", directory: "/repo/app", title: "Unread", updated: 300, version: 1, status: "idle" },
+        { id: "studio-group", serverId: "studio", directory: "/repo/app", title: "Studio group", updated: 50, version: 1, status: "idle" },
+        { id: "cloud-group", serverId: "cloud", directory: "/repo/cloud", title: "Cloud group", updated: 20, version: 1, status: "idle" },
+    ];
+    const servers = [
+        { key: "cloud", name: "cloud", state: "ready" },
+        { key: "studio", name: "studio", state: "ready" },
+    ];
+    const baseUi = {
+        groupByProject: false,
+        latestFirst: true,
+        serverOrder: [],
+        projectOrder: [],
+        collapsedServers: {},
+        collapsedProjects: {},
+        visibleServers: {},
+        visibleProjects: {},
+        pinnedSessions: {
+            "studio\npin-new": true,
+            "cloud\npin-old": true,
+        },
+    };
+    const unreadByServer = {
+        studio: { unread: true },
+        cloud: { "pin-old": true },
+    };
+    const build = (overrides) =>
+        model.buildRowModel(
+            Object.assign(
+                {
+                    sessions,
+                    servers,
+                    routed: null,
+                    uiState: baseUi,
+                    unreadByServer,
+                    projectNames: {},
+                    deletedSessions: {},
+                    deletingSessions: {},
+                    branchFor: () => "",
+                },
+                overrides
+            )
+        );
+
+    const result = build({});
+    assert.deepEqual(
+        result.rows.map((row) => (row.kind === "divider" ? row.key : row.kind === "session" ? row.session.id : row.key)),
+        [
+            "pin-new",
+            "pin-old",
+            "unread",
+            "session-groups-top-divider",
+            "group:s:cloud",
+            "cloud-group",
+            "group:s:studio",
+            "studio-group",
+        ]
+    );
+    const pinnedNew = result.rows[0];
+    const pinnedOld = result.rows[1];
+    const unread = result.rows[2];
+    assert.equal(pinnedNew.pinned, true);
+    assert.equal(pinnedNew.unread, false);
+    assert.equal(pinnedNew.showServer, true);
+    assert.equal(pinnedOld.pinned, true);
+    assert.equal(pinnedOld.unread, true);
+    assert.equal(pinnedOld.showServer, true);
+    assert.equal(unread.pinned, false);
+    assert.equal(unread.unread, true);
+    assert.equal(unread.showServer, true);
+    assert.equal(result.rows.filter((row) => row.kind === "session" && row.session.id === "pin-old").length, 1);
+    assert.deepEqual(result.groups.get("cloud").sessions.map((session) => session.id), ["cloud-group"]);
+    assert.deepEqual(result.groups.get("studio").sessions.map((session) => session.id), ["studio-group"]);
+
+    const routed = build({ routed: { serverId: "studio", id: "pin-new" } });
+    const routedRow = routed.rows.find((row) => row.kind === "session" && row.session.id === "pin-new");
+    assert.equal(routedRow.pinned, true);
+    assert.equal(routedRow.active, true);
+    assert.equal(routed.rows[0], routedRow);
+    assert.equal(routed.rows.filter((row) => row.kind === "session" && row.session.id === "pin-new").length, 1);
+    assert.deepEqual(routed.groups.get("studio").sessions.map((session) => session.id), ["studio-group"]);
+
+    const oldestFirst = build({
+        uiState: Object.assign({}, baseUi, { latestFirst: false }),
+    });
+    assert.equal(oldestFirst.rows[0].session.id, "pin-old");
+    assert.equal(oldestFirst.rows[1].session.id, "pin-new");
+
+    const unpinned = build({
+        uiState: Object.assign({}, baseUi, { pinnedSessions: {} }),
+    });
+    const unpinnedNew = unpinned.rows.find((row) => row.kind === "session" && row.session.id === "pin-new");
+    assert.equal(unpinnedNew.pinned, false);
+    assert.notEqual(unpinnedNew.version, pinnedNew.version);
+    assert.notEqual(unpinned.rows[0].session.id, "pin-new");
+});
+
+test("formats compact relative activity ages", () => {
+    const now = 1_000_000_000_000;
+    for (const bad of [0, null, undefined, -1, NaN, Infinity, -Infinity]) {
+        assert.equal(model.formatRelativeAge(bad, now), "");
+    }
+    assert.equal(model.formatRelativeAge(now - 1000, NaN), "");
+    assert.equal(model.formatRelativeAge(now - 1000, Infinity), "");
+    assert.equal(model.formatRelativeAge(now + 5000, now), "now");
+    assert.equal(model.formatRelativeAge(now - 59_999, now), "now");
+    assert.equal(model.formatRelativeAge(now - 60_000, now), "1m");
+    assert.equal(model.formatRelativeAge(now - 59 * 60_000, now), "59m");
+    assert.equal(model.formatRelativeAge(now - 3_600_000, now), "1h");
+    assert.equal(model.formatRelativeAge(now - 23 * 3_600_000, now), "23h");
+    assert.equal(model.formatRelativeAge(now - 86_400_000, now), "1d");
+    assert.equal(model.formatRelativeAge(now - 6 * 86_400_000, now), "6d");
+    assert.equal(model.formatRelativeAge(now - 7 * 86_400_000, now), "1w");
+    assert.equal(model.formatRelativeAge(now - 29 * 86_400_000, now), "4w");
+    assert.equal(model.formatRelativeAge(now - 30 * 86_400_000, now), "1mo");
+    assert.equal(model.formatRelativeAge(now - 364 * 86_400_000, now), "12mo");
+    assert.equal(model.formatRelativeAge(now - 365 * 86_400_000, now), "1y");
+    assert.equal(model.formatRelativeAge(now - 800 * 86_400_000, now), "2y");
+});
+
+test("adds projectLabel and activity to session rows and versions projectLabel changes", () => {
+    const sessions = [
+        {
+            id: "resolved",
+            serverId: "studio",
+            directory: "/repo/app",
+            projectId: "p1",
+            title: "Resolved",
+            updated: 300,
+            created: 100,
+            version: 1,
+        },
+        {
+            id: "fallback",
+            serverId: "studio",
+            directory: "/repo/fallback",
+            projectId: "p2",
+            title: "Fallback",
+            updated: 0,
+            created: 200,
+            version: 1,
+        },
+        {
+            id: "directory",
+            serverId: "studio",
+            directory: "/repo/local-dir",
+            title: "Directory",
+            updated: 0,
+            usageCreated: 150,
+            version: 1,
+        },
+        {
+            id: "nodir",
+            serverId: "studio",
+            directory: "",
+            title: "No directory",
+            updated: 50,
+            version: 1,
+        },
+    ];
+    const base = {
+        sessions,
+        servers: [{ key: "studio", name: "studio", state: "ready" }],
+        routed: null,
+        uiState: {
+            groupByProject: false,
+            latestFirst: true,
+            serverOrder: [],
+            projectOrder: [],
+            collapsedServers: {},
+            collapsedProjects: {},
+            visibleServers: {},
+            visibleProjects: {},
+        },
+        unreadByServer: {},
+        branchFor: () => "",
+    };
+
+    const result = model.buildRowModel(
+        Object.assign({}, base, { projectNames: { "studio\np1": "Pretty App" } })
+    );
+    const byId = {};
+    for (const row of result.rows) {
+        if (row.kind === "session") byId[row.session.id] = row;
+    }
+    assert.equal(byId.resolved.projectLabel, "Pretty App");
+    assert.equal(byId.resolved.worktree, "app");
+    assert.equal(byId.resolved.activity, 300);
+    assert.equal(byId.fallback.projectLabel, "fallback");
+    assert.equal(byId.fallback.activity, 200);
+    assert.equal(byId.directory.projectLabel, "local-dir");
+    assert.equal(byId.directory.activity, 150);
+    assert.equal(byId.nodir.projectLabel, "");
+    assert.equal(byId.nodir.activity, 50);
+
+    const renamed = model.buildRowModel(
+        Object.assign({}, base, { projectNames: { "studio\np1": "Renamed App" } })
+    );
+    const renamedRow = renamed.rows.find(
+        (row) => row.kind === "session" && row.session.id === "resolved"
+    );
+    assert.equal(renamedRow.projectLabel, "Renamed App");
+    assert.notEqual(renamedRow.version, byId.resolved.version);
+});

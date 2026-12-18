@@ -10,6 +10,7 @@ function defaultState() {
         collapsedProjects: {},
         visibleServers: {},
         visibleProjects: {},
+        pinnedSessions: {},
         serverOrder: [],
         projectOrder: [],
         groupByProject: false,
@@ -32,6 +33,7 @@ function normalizeState(value) {
         collapsedProjects: copyMap(source.collapsedProjects),
         visibleServers: copyMap(source.visibleServers),
         visibleProjects: copyMap(source.visibleProjects),
+        pinnedSessions: copyMap(source.pinnedSessions),
         serverOrder: Array.isArray(source.serverOrder) ? source.serverOrder.slice() : [],
         projectOrder: Array.isArray(source.projectOrder) ? source.projectOrder.slice() : [],
         groupByProject: source.groupByProject === true,
@@ -50,6 +52,32 @@ function updateState(store, updater) {
 
 function stateValue(store) {
     return normalizeState(store.Get());
+}
+
+function sessionPinKey(serverKey, sessionId) {
+    return `${serverKey || "local"}\n${sessionId}`;
+}
+
+function togglePinSession(store, serverKey, sessionId) {
+    if (!sessionId) return stateValue(store);
+    const key = sessionPinKey(serverKey, sessionId);
+    return updateState(store, (value) => {
+        const pinnedSessions = copyMap(value.pinnedSessions);
+        if (pinnedSessions[key] === true) delete pinnedSessions[key];
+        else pinnedSessions[key] = true;
+        return Object.assign({}, value, { pinnedSessions });
+    });
+}
+
+function unpinSession(store, serverKey, sessionId) {
+    if (!sessionId) return stateValue(store);
+    const key = sessionPinKey(serverKey, sessionId);
+    return updateState(store, (value) => {
+        if (!Object.prototype.hasOwnProperty.call(value.pinnedSessions, key)) return value;
+        const pinnedSessions = copyMap(value.pinnedSessions);
+        delete pinnedSessions[key];
+        return Object.assign({}, value, { pinnedSessions });
+    });
 }
 
 function toggleGroupByProject(store) {
@@ -164,6 +192,9 @@ module.exports = {
     normalizeState,
     stateValue,
     updateState,
+    sessionPinKey,
+    togglePinSession,
+    unpinSession,
     toggleGroupByProject,
     toggleLatestFirst,
     toggleGroup,

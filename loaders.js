@@ -15,6 +15,7 @@ function createLoaders(options) {
     const branchesChanged = options.branchesChanged;
     const projectsChanged = options.projectsChanged;
     const unreadChanged = options.unreadChanged;
+    const onSessionDeleted = options.onSessionDeleted;
 
     let disposed = false;
 
@@ -639,6 +640,9 @@ function createLoaders(options) {
                 const sessionId = event.data.sessionID || event.data.id;
                 if (!sessionId) return;
                 removeUnread(event.serverId, sessionId);
+                if (typeof onSessionDeleted === "function") {
+                    onSessionDeleted(normalizeServerKey(event.serverId), sessionId);
+                }
             });
         }
         if (Servers && Servers.Changed && typeof Servers.Changed.Connect === "function") {
