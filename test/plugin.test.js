@@ -30,6 +30,8 @@ function createUi() {
         icon: (name, props) => makeNode("icon", Object.assign({}, props, { name })),
         iconButton: (props) => makeNode("icon-button", props),
         loader: (props) => makeNode("loader", props),
+        dragItem: (props, children) => makeNode("drag-item", props, children),
+        dropZone: (props, children) => makeNode("drop-zone", props, children),
         virtualList: (props) => makeNode("virtual-list", props),
     };
 }
@@ -295,16 +297,37 @@ function rowsOf(tree) {
     return Array.from({ length: list.props.count }, (_, index) => list.props.renderRow(index));
 }
 
+function rowLabel(row) {
+    if (row.props && row.props.label) return row.props.label;
+    const nested = findFirst(
+        row,
+        (node) => node.props && node.props.role === "button" && typeof node.props.label === "string"
+    );
+    return nested ? nested.props.label : "";
+}
+
 function rowLabels(tree) {
-    return rowsOf(tree).map((row) => row.props.label);
+    return rowsOf(tree).map((row) => rowLabel(row));
 }
 
 function sessionRows(tree) {
-    return rowsOf(tree).filter((row) => row.props.role === "button" && row.props.help && row.props.help.includes(" on "));
+    return rowsOf(tree)
+        .map((row) => findFirst(row, (node) => node.props.role === "button" && node.props.help && node.props.help.includes(" on ")))
+        .filter(Boolean);
 }
 
 function groupRows(tree) {
-    return rowsOf(tree).filter((row) => row.props.role === "button" && /, \d+ sessions?$/.test(row.props.label || ""));
+    return rowsOf(tree)
+        .map((row) =>
+            findFirst(
+                row,
+                (node) =>
+                    node.props &&
+                    node.props.role === "button" &&
+                    /, \d+ sessions?$/.test(node.props.label || "")
+            )
+        )
+        .filter(Boolean);
 }
 
 test("manifest and icon assets match the plugin contract", () => {
@@ -625,6 +648,64 @@ test("shows six sessions per group and reveals more in pages", async () => {
     assert.ok(!rowLabels(tree).some((label) => label.startsWith("Show more")));
     assert.equal(rowLabels(tree).filter((label) => label.startsWith("Studio ")).length, 7);
     assert.equal(env.storeValue.visibleServers.studio, 12);
+    assert.deepEqual(env.taskErrors, []);
+});
+
+test("reorders server groups by drag and persists the order", async () => {
+    const sessions = [
+        makeSession({ id: "cloud-one", serverId: "cloud", directory: "/repo/cloud", title: "Cloud one", updated: 10 }),
+        makeSession({ id: "studio-one", serverId: "studio", directory: "/repo/studio", title: "Studio one", updated: 20 }),
+        makeSession({ id: "work-one", serverId: "work1", directory: "/repo/work", title: "Work one", updated: 30 }),
+    ];
+    const servers = [
+        { key: "cloud", name: "cloud", state: "ready" },
+        { key: "studio", name: "studio", state: "ready" },
+        { key: "work1", name: "work1", state: "ready" },
+    ];
+    const env = loadPlugin({ sessions, servers });
+    await env.renderLayoutProbe();
+    let tree = env.renderSidebar();
+    let zones = rowsOf(tree).filter((row) => row.type === "drop-zone");
+    let drags = rowsOf(tree).flatMap((row) => findAll(row, (node) => node.type === "drag-item"));
+    assert.equal(zones.length, 3);
+    assert.deepEqual(
+        zones.map((zone) => zone.props.group),
+        ["session-groups-server", "session-groups-server", "session-groups-server"]
+    );
+    assert.deepEqual(
+        drags.map((drag) => drag.props.data),
+        ["cloud", "studio", "work1"]
+    );
+    assert.deepEqual(
+        drags.map((drag) => drag.props.label),
+        ["cloud", "studio", "work1"]
+    );
+    assert.deepEqual(
+        groupRows(tree).map((row) => row.props.label),
+        ["cloud, 1 session", "studio, 1 session", "work1, 1 session"]
+    );
+
+    zones[1].props.onDrop({ data: "cloud", group: "session-groups-server", placement: "after" });
+    assert.deepEqual(env.storeValue.serverOrder, ["studio", "cloud", "work1"]);
+    tree = env.renderSidebar();
+    assert.deepEqual(
+        groupRows(tree).map((row) => row.props.label),
+        ["studio, 1 session", "cloud, 1 session", "work1, 1 session"]
+    );
+
+    zones = rowsOf(tree).filter((row) => row.type === "drop-zone");
+    zones[0].props.onDrop({ data: "work1", group: "session-groups-server", placement: "before" });
+    assert.deepEqual(env.storeValue.serverOrder, ["work1", "studio", "cloud"]);
+    tree = env.renderSidebar();
+    assert.deepEqual(
+        groupRows(tree).map((row) => row.props.label),
+        ["work1, 1 session", "studio, 1 session", "cloud, 1 session"]
+    );
+
+    zones = rowsOf(tree).filter((row) => row.type === "drop-zone");
+    zones[0].props.onDrop({ data: "studio", group: "session-groups-server", placement: "inside" });
+    zones[0].props.onDrop({ data: "work1", group: "session-groups-server", placement: "before" });
+    assert.deepEqual(env.storeValue.serverOrder, ["work1", "studio", "cloud"]);
     assert.deepEqual(env.taskErrors, []);
 });
 

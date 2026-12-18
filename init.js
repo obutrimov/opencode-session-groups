@@ -278,6 +278,8 @@ module.exports = plugin.defineWindow((ctx) => {
         collapsedProjects: {},
         visibleServers: {},
         visibleProjects: {},
+        serverOrder: [],
+        projectOrder: [],
         groupByProject: false,
         latestFirst: true,
     });
@@ -289,6 +291,8 @@ module.exports = plugin.defineWindow((ctx) => {
             collapsedProjects: value.collapsedProjects || {},
             visibleServers: value.visibleServers || {},
             visibleProjects: value.visibleProjects || {},
+            serverOrder: Array.isArray(value.serverOrder) ? value.serverOrder : [],
+            projectOrder: Array.isArray(value.projectOrder) ? value.projectOrder : [],
             groupByProject: value.groupByProject === true,
             latestFirst: value.latestFirst !== false,
         };
@@ -300,9 +304,31 @@ module.exports = plugin.defineWindow((ctx) => {
             collapsedProjects: value.collapsedProjects,
             visibleServers: value.visibleServers,
             visibleProjects: value.visibleProjects,
+            serverOrder: value.serverOrder,
+            projectOrder: value.projectOrder,
             groupByProject: value.groupByProject,
             latestFirst: value.latestFirst,
         });
+    }
+
+    function reorderGroup(draggedKey, targetKey, projectMode, placement, displayedOrder) {
+        if (!draggedKey || !targetKey || draggedKey === targetKey) return;
+        const value = stateValue();
+        const field = projectMode ? "projectOrder" : "serverOrder";
+        const current = Array.isArray(displayedOrder) && displayedOrder.length > 0 ? displayedOrder : value[field];
+        const without = [];
+        for (let i = 0; i < current.length; i++) {
+            if (current[i] !== draggedKey && without.indexOf(current[i]) === -1) {
+                without.push(current[i]);
+            }
+        }
+        const target = without.indexOf(targetKey);
+        if (target === -1) return;
+        const insertAt = placement === "before" ? target : target + 1;
+        without.splice(insertAt, 0, draggedKey);
+        const updated = Object.assign({}, value);
+        updated[field] = without;
+        saveState(updated);
     }
 
     function toggleGroup(key, projectMode) {
@@ -413,7 +439,19 @@ module.exports = plugin.defineWindow((ctx) => {
             for (let i = 0; i < order.length; i++) {
                 groups[order[i]].sort(latestSort);
             }
+            const savedOrder = byProject ? uiState.projectOrder : uiState.serverOrder;
+            const orderIndex = {};
+            for (let i = 0; i < savedOrder.length; i++) {
+                orderIndex[savedOrder[i]] = i;
+            }
             order.sort((a, b) => {
+                const ai = orderIndex[a];
+                const bi = orderIndex[b];
+                if (ai !== undefined || bi !== undefined) {
+                    if (ai === undefined) return 1;
+                    if (bi === undefined) return -1;
+                    return ai - bi;
+                }
                 const aName = String(groupLabels[a] || a).toLowerCase();
                 const bName = String(groupLabels[b] || b).toLowerCase();
                 return aName < bName ? -1 : aName > bName ? 1 : 0;
@@ -606,43 +644,68 @@ module.exports = plugin.defineWindow((ctx) => {
             }
 
             function groupRow(row) {
-                return ui.row(
+                const dragGroup = row.groupByProject ? "session-groups-project" : "session-groups-server";
+                return ui.dropZone(
                     {
                         key: row.key,
-                        role: "button",
-                        label: `${row.label}, ${countLabel(row.count)}`,
-                        help: row.collapsed ? `Show ${row.label} sessions` : `Hide ${row.label} sessions`,
+                        group: dragGroup,
                         w: "full",
-                        h: 28,
-                        px: 6,
-                        gap: 6,
-                        align: "center",
-                        radius: 4,
-                        hover: "surface-hover",
-                        press: "surface-press",
-                        onPress: view.Handler(() => toggleGroup(row.groupKey, row.groupByProject)),
+                        onDrop: view.Handler((event) => {
+                            if (!event || typeof event.data !== "string") return;
+                            reorderGroup(event.data, row.groupKey, row.groupByProject, event.placement, order);
+                        }),
                     },
                     [
-                        ui.icon(row.collapsed ? "chevron-right" : "chevron-down", {
-                            key: `${row.key}:chevron`,
-                            size: 12,
-                            color: "icon-weak",
-                            shrink: true,
-                        }),
-                        ui.text(row.label, {
-                            size: 13,
-                            weight: "medium",
-                            color: "text-weak",
-                            noWrap: true,
-                            truncate: true,
-                            shrink: true,
-                            grow: 1,
-                        }),
-                        ui.text(String(row.count), {
-                            size: 11,
-                            color: "text-faint",
-                            noWrap: true,
-                        }),
+                        ui.dragItem(
+                            {
+                                key: `${row.key}:drag`,
+                                group: dragGroup,
+                                data: row.groupKey,
+                                label: row.label,
+                                w: "full",
+                            },
+                            [
+                                ui.row(
+                                    {
+                                        key: `${row.key}:row`,
+                                        role: "button",
+                                        label: `${row.label}, ${countLabel(row.count)}`,
+                                        help: row.collapsed ? `Show ${row.label} sessions` : `Hide ${row.label} sessions`,
+                                        w: "full",
+                                        h: 28,
+                                        px: 6,
+                                        gap: 6,
+                                        align: "center",
+                                        radius: 4,
+                                        hover: "surface-hover",
+                                        press: "surface-press",
+                                        onPress: view.Handler(() => toggleGroup(row.groupKey, row.groupByProject)),
+                                    },
+                                    [
+                                        ui.icon(row.collapsed ? "chevron-right" : "chevron-down", {
+                                            key: `${row.key}:chevron`,
+                                            size: 12,
+                                            color: "icon-weak",
+                                            shrink: true,
+                                        }),
+                                        ui.text(row.label, {
+                                            size: 13,
+                                            weight: "medium",
+                                            color: "text-weak",
+                                            noWrap: true,
+                                            truncate: true,
+                                            shrink: true,
+                                            grow: 1,
+                                        }),
+                                        ui.text(String(row.count), {
+                                            size: 11,
+                                            color: "text-faint",
+                                            noWrap: true,
+                                        }),
+                                    ]
+                                ),
+                            ]
+                        ),
                     ]
                 );
             }
